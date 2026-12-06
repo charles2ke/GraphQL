@@ -12,7 +12,7 @@ import { detectOperationType } from '../website/src/graphqlClient.js';
 
 const schema = createSchema();
 
-// Guards the website's API Explorer against drifting from the real API.
+// Guards the website's playground against drifting from the real API.
 describe('website explorer examples', () => {
   it('lists exactly the schema root fields and their arguments', () => {
     assert.deepEqual(Object.keys(schemaFields), ['Query', 'Mutation', 'Subscription']);

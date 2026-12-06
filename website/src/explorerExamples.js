@@ -1,4 +1,4 @@
-// Example operations and the root-field reference shown in the API Explorer.
+// Example operations and the root-field reference shown in the playground.
 // test/website-examples.test.js (repository root) runs every example against
 // the real schema and checks `schemaFields` against it, so this file cannot
 // silently drift from the API.
