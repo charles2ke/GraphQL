@@ -4,7 +4,47 @@ import { exampleGroups, explorerExamples, schemaFields } from './explorerExample
 import { detectOperationType, executeOperation, parseVariables, resolveEndpoints, streamOperation } from './graphqlClient'
 import './App.css'
 
-const endpoints = resolveEndpoints(import.meta.env.VITE_GRAPHQL_URL)
+/** Sends operations to the API server configured with VITE_GRAPHQL_URL. */
+function createServerApi(endpoints) {
+  return {
+    executeOperation: (options) => executeOperation({ ...options, url: endpoints.http }),
+    streamOperation: (options) => streamOperation({ ...options, url: endpoints.stream }),
+    failures: { http: 'Unable to reach the GraphQL server.', stream: 'Unable to reach the GraphQL stream endpoint.' },
+  }
+}
+
+/** Runs the API in the page (see browserApi.js), loading it on first use. */
+function createInBrowserApi() {
+  let engine
+  function load() {
+    engine ??= import('./browserApi')
+      .then(({ createBrowserApi }) => createBrowserApi())
+      .catch((error) => {
+        engine = undefined
+        throw error
+      })
+    return engine
+  }
+
+  const failure = 'Unable to load the in-browser GraphQL API.'
+  return {
+    preload: () => load().catch(() => {}),
+    executeOperation: async (options) => (await load()).executeOperation(options),
+    streamOperation: async (options) => (await load()).streamOperation(options),
+    failures: { http: failure, stream: failure },
+  }
+}
+
+// Without a configured server (e.g. on GitHub Pages) the playground runs the API in the browser.
+const serverUrl = import.meta.env.VITE_GRAPHQL_URL
+const api = serverUrl ? createServerApi(resolveEndpoints(serverUrl)) : createInBrowserApi()
+const MODE_NOTE = serverUrl
+  ? `Sending operations to ${serverUrl}.`
+  : 'Runs in your browser with the sample API’s real schema and resolvers. Data lives in memory and resets when you reload.'
+
+const PLAYGROUND_HASHES = ['#playground', '#explorer']
+const pageFromHash = () => (PLAYGROUND_HASHES.includes(window.location.hash) ? 'playground' : 'learn')
+
 const firstQuery = explorerExamples.find((example) => example.id === 'users').query
 const KIND_LABELS = { query: 'Query', mutation: 'Mutation', subscription: 'Subscription' }
 const RUN_LABELS = { query: 'Run query', mutation: 'Run mutation', subscription: 'Subscribe' }
@@ -14,7 +54,8 @@ const formatBody = (body) => (typeof body === 'string' ? body : JSON.stringify(b
 const countEvents = (count) => `${count} event${count === 1 ? '' : 's'}`
 const IDLE_OUTPUT = 'Run an operation to see the response here.'
 const IDLE_STATUS = { tone: 'idle', label: 'Ready' }
-// Keeps a long-running subscription from growing the response panel without bound.
+const LISTENING_OUTPUT = 'Listening for events. Run a matching mutation (for example Create user) to see it arrive here.'
+// Keeps a long-running subscription from growing the live events panel without bound.
 const MAX_VISIBLE_EVENTS = 50
 
 const lessons = [
@@ -22,7 +63,7 @@ const lessons = [
   ['02', 'Queries', 'Ask for exactly the fields your screen needs—nothing more and nothing less.'],
   ['03', 'Mutations', 'Use mutations to create or change data. Their selection set returns the updated object.'],
   ['04', 'Variables', 'Keep dynamic values separate from operation text for reusable, safer requests.'],
-  ['05', 'Subscriptions', 'Subscribe to events and receive each result the moment it happens—streamed here over Server-Sent Events.'],
+  ['05', 'Subscriptions', 'Subscribe to events and receive each result the moment it happens—the sample API streams them over Server-Sent Events.'],
 ]
 
 function CodeBlock({ children }) {
@@ -52,14 +93,14 @@ function BackendSamples() {
   )
 }
 
-function LearnPage({ openExplorer }) {
+function LearnPage({ openPlayground }) {
   return (
     <main className="page learn-page">
       <section className="hero">
         <p className="eyebrow">A practical guide to GraphQL</p>
         <h1>Build APIs people<br />love to use.</h1>
         <p className="hero-copy">Learn the mental model, write your first operation, and put each concept to work against the sample API.</p>
-        <button className="primary-button" onClick={openExplorer}>Try the API <span>→</span></button>
+        <button className="primary-button" onClick={openPlayground}>Open the playground <span>→</span></button>
       </section>
 
       <section className="principles" aria-labelledby="principles-title">
@@ -141,20 +182,23 @@ function ExplorerPage() {
   const [output, setOutput] = useState(IDLE_OUTPUT)
   const [status, setStatus] = useState(IDLE_STATUS)
   const [requestId, setRequestId] = useState(null)
-  // Abort controller of the in-flight run; only that run may update the response panel.
+  // Live events panel of the latest subscription: { tone, label, output, requestId }, or null when closed.
+  const [live, setLive] = useState(null)
+  // Abort controllers of the in-flight query/mutation and of the open subscription.
+  // Only the current one may update its panel; subscriptions keep listening while other operations run.
   const activeRun = useRef(null)
+  const activeSubscription = useRef(null)
 
   const operationType = detectOperationType(query)
   const running = status.tone === 'running'
-  const streaming = status.tone === 'streaming'
 
-  useEffect(() => () => activeRun.current?.abort(), [])
-
-  function startRun() {
-    const controller = new AbortController()
-    activeRun.current = controller
-    return { signal: controller.signal, isCurrent: () => activeRun.current === controller }
-  }
+  useEffect(() => {
+    api.preload?.()
+    return () => {
+      activeRun.current?.abort()
+      activeSubscription.current?.abort()
+    }
+  }, [])
 
   function selectExample(example) {
     activeRun.current?.abort()
@@ -173,43 +217,47 @@ function ExplorerPage() {
   }
 
   async function runOnce(variables) {
-    const { signal, isCurrent } = startRun()
+    const controller = new AbortController()
+    activeRun.current = controller
+    const isCurrent = () => activeRun.current === controller
     setStatus({ tone: 'running', label: 'Running…' })
     setOutput('Sending request…')
     try {
-      const result = await executeOperation({ url: endpoints.http, query, variables, signal })
+      const result = await api.executeOperation({ query, variables, signal: controller.signal })
       if (!isCurrent()) return
       const failed = !result.ok || Boolean(result.body?.errors?.length)
       setRequestId(result.requestId)
       finish(failed ? 'error' : 'success', `${result.status} · ${result.durationMs} ms`, result.body)
     } catch (error) {
-      if (isCurrent()) finish('error', 'Network error', { error: 'Unable to reach the GraphQL server.', detail: error.message })
+      if (isCurrent()) finish('error', 'Network error', { error: api.failures.http, detail: error.message })
     } finally {
       if (isCurrent()) activeRun.current = null
     }
   }
 
   async function runSubscription(variables) {
-    const { signal, isCurrent } = startRun()
+    // A new subscription replaces the open one.
+    activeSubscription.current?.abort()
+    const controller = new AbortController()
+    activeSubscription.current = controller
+    const isCurrent = () => activeSubscription.current === controller
+    const update = (changes) => {
+      if (isCurrent()) setLive((current) => ({ ...current, ...changes }))
+    }
     const recent = []
     let count = 0
     // A failed setup or source stream sends an error payload right before `complete`.
     let lastHadErrors = false
     // The streaming tone shows the Stop button, so a hanging connect can be cancelled.
-    setStatus({ tone: 'streaming', label: 'Connecting…' })
-    setOutput('Connecting…')
+    setLive({ tone: 'streaming', label: 'Connecting…', output: 'Connecting…', requestId: null })
 
     try {
-      const result = await streamOperation({
-        url: endpoints.stream,
+      const result = await api.streamOperation({
         query,
         variables,
-        signal,
+        signal: controller.signal,
         onOpen(meta) {
-          if (!isCurrent()) return
-          setRequestId(meta.requestId)
-          setStatus({ tone: 'streaming', label: 'Listening' })
-          setOutput('Listening for events. Run a matching mutation (for example in another tab) to see it arrive here.')
+          update({ label: 'Listening', output: LISTENING_OUTPUT, requestId: meta.requestId })
         },
         onNext(payload) {
           if (!isCurrent()) return
@@ -217,45 +265,47 @@ function ExplorerPage() {
           lastHadErrors = Boolean(payload?.errors?.length)
           recent.unshift(`# event ${count}\n${formatBody(payload)}`)
           if (recent.length > MAX_VISIBLE_EVENTS) recent.pop()
-          setStatus({ tone: 'streaming', label: `Streaming · ${countEvents(count)}` })
-          setOutput(recent.join('\n\n'))
+          update({ label: `Streaming · ${countEvents(count)}`, output: recent.join('\n\n') })
         },
       })
-      if (!isCurrent()) return
 
       if (result.ended === 'rejected') {
-        setRequestId(result.requestId)
-        finish('error', `${result.status}`, result.body)
+        update({ tone: 'error', label: `${result.status}`, output: formatBody(result.body), requestId: result.requestId })
       } else if (result.ended === 'complete') {
-        finish(lastHadErrors ? 'error' : 'success', `${lastHadErrors ? 'Failed' : 'Completed'} · ${countEvents(count)}`)
+        update({ tone: lastHadErrors ? 'error' : 'success', label: `${lastHadErrors ? 'Failed' : 'Completed'} · ${countEvents(count)}` })
       } else if (result.ended === 'aborted') {
-        finish('idle', `Stopped · ${countEvents(count)}`)
+        update({ tone: 'idle', label: `Stopped · ${countEvents(count)}` })
       } else {
-        finish('error', 'Disconnected by server')
+        update({ tone: 'error', label: 'Disconnected by server' })
       }
     } catch (error) {
-      if (isCurrent()) finish('error', 'Network error', { error: 'Unable to reach the GraphQL stream endpoint.', detail: error.message })
+      update({ tone: 'error', label: 'Network error', output: formatBody({ error: api.failures.stream, detail: error.message }) })
     } finally {
-      if (isCurrent()) activeRun.current = null
+      if (isCurrent()) activeSubscription.current = null
     }
   }
 
   function run() {
-    if (running || streaming) return
-    setRequestId(null)
+    if (running) return
 
     const { variables, error } = parseVariables(variablesText)
     if (error) {
+      setRequestId(null)
       finish('error', 'Invalid variables', error)
       return
     }
     if (!operationType) {
+      setRequestId(null)
       finish('error', 'No operation', 'Write a query, mutation or subscription to run.')
       return
     }
 
-    if (operationType === 'subscription') runSubscription(variables)
-    else runOnce(variables)
+    if (operationType === 'subscription') {
+      runSubscription(variables)
+    } else {
+      setRequestId(null)
+      runOnce(variables)
+    }
   }
 
   function runOnShortcut(event) {
@@ -268,11 +318,14 @@ function ExplorerPage() {
   return (
     <main className="page explorer-page">
       <section className="explorer-heading">
-        <div><p className="eyebrow">Interactive API reference</p><h1>GraphQL Explorer</h1></div>
-        <p>Run queries, mutations and live subscriptions against the sample users, posts and finance API.</p>
+        <div><p className="eyebrow">Interactive playground</p><h1>GraphQL Playground</h1></div>
+        <p>
+          Run queries, mutations and live subscriptions against the sample users, posts and finance API.
+          <span className="mode-note">{MODE_NOTE}</span>
+        </p>
       </section>
 
-      <section className="explorer" aria-label="GraphQL API explorer">
+      <section className="explorer" aria-label="GraphQL playground">
         <ExplorerSidebar selectedId={selectedId} onSelect={selectExample} />
         <div className="workspace">
           <div className="panel editor-panel">
@@ -280,9 +333,7 @@ function ExplorerPage() {
               <span>Operation{operationType && <em className="kind-tag">{KIND_LABELS[operationType]}</em>}</span>
               <div className="run-controls">
                 <kbd className="shortcut">Ctrl/⌘ + Enter</kbd>
-                {streaming
-                  ? <button className="run-button stop-button" onClick={() => activeRun.current?.abort()}>Stop <span>■</span></button>
-                  : <button className="run-button" onClick={run} disabled={running}>{running ? 'Running…' : RUN_LABELS[operationType] ?? 'Run'} <span>▶</span></button>}
+                <button className="run-button" onClick={run} disabled={running}>{running ? 'Running…' : RUN_LABELS[operationType] ?? 'Run'} <span>▶</span></button>
               </div>
             </div>
             <textarea
@@ -316,6 +367,21 @@ function ExplorerPage() {
             </div>
             <pre aria-live="polite">{output}</pre>
           </div>
+          {live && (
+            <div className="panel result-panel live-panel">
+              <div className="panel-header">
+                <span>Live events</span>
+                <span className="response-meta">
+                  {live.requestId && <span className="request-id" title={`X-Request-Id: ${live.requestId}`}>id {live.requestId.slice(0, 8)}</span>}
+                  <span className={`status-dot is-${live.tone}`} role="status">{live.label}</span>
+                  {live.tone === 'streaming'
+                    ? <button className="run-button stop-button" onClick={() => activeSubscription.current?.abort()}>Stop <span>■</span></button>
+                    : <button className="run-button close-button" onClick={() => setLive(null)}>Close</button>}
+                </span>
+              </div>
+              <pre aria-live="polite">{live.output}</pre>
+            </div>
+          )}
         </div>
       </section>
     </main>
@@ -323,16 +389,16 @@ function ExplorerPage() {
 }
 
 function App() {
-  const [page, setPage] = useState(() => window.location.hash === '#explorer' ? 'explorer' : 'learn')
+  const [page, setPage] = useState(pageFromHash)
 
   useEffect(() => {
-    const syncPage = () => setPage(window.location.hash === '#explorer' ? 'explorer' : 'learn')
+    const syncPage = () => setPage(pageFromHash())
     window.addEventListener('hashchange', syncPage)
     return () => window.removeEventListener('hashchange', syncPage)
   }, [])
 
   function navigate(nextPage) {
-    window.location.hash = nextPage === 'explorer' ? 'explorer' : ''
+    window.location.hash = nextPage === 'playground' ? 'playground' : ''
     setPage(nextPage)
   }
 
@@ -342,10 +408,10 @@ function App() {
         <a className="brand" href="#/" onClick={() => navigate('learn')}><span>◈</span> GraphQL <em>field guide</em></a>
         <nav aria-label="Main navigation">
           <button className={page === 'learn' ? 'active' : ''} onClick={() => navigate('learn')}>Learn</button>
-          <button className={page === 'explorer' ? 'active' : ''} onClick={() => navigate('explorer')}>API Explorer</button>
+          <button className={page === 'playground' ? 'active' : ''} onClick={() => navigate('playground')}>Playground</button>
         </nav>
       </header>
-      {page === 'learn' ? <LearnPage openExplorer={() => navigate('explorer')} /> : <ExplorerPage />}
+      {page === 'learn' ? <LearnPage openPlayground={() => navigate('playground')} /> : <ExplorerPage />}
       <footer>Built for curious API developers · Sample GraphQL service</footer>
     </>
   )

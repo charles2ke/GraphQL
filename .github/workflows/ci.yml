@@ -48,9 +48,16 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: website/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            website/package-lock.json
 
-      - name: Install dependencies
+      # The playground bundles the API's schema and resolvers from src/, which
+      # import graphql and @graphql-tools/schema from the root package.
+      - name: Install API dependencies
+        run: npm ci
+
+      - name: Install website dependencies
         working-directory: website
         run: npm ci
 

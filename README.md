@@ -81,13 +81,14 @@ test/
   resilience.test.js   # Timeout, retry, and partial-failure tests
   server.test.js       # Depth limit, introspection, request IDs, and graceful shutdown
   streaming.test.js    # Pub/sub and Server-Sent Events streaming tests
-  website-examples.test.js # Runs every API Explorer example against the real schema
+  website-examples.test.js # Runs every playground example against the real schema
 website/
-  src/App.jsx      # Learning site: primer, tips, API Explorer
-  src/explorerExamples.js # API Explorer example operations and schema field list
-  src/graphqlClient.js    # Dependency-free HTTP and SSE client used by the Explorer
+  src/App.jsx      # Learning site: primer, tips, GraphQL Playground
+  src/explorerExamples.js # Playground example operations and schema field list
+  src/browserApi.js       # Runs the API's schema and resolvers in the browser (default playground mode)
+  src/graphqlClient.js    # Dependency-free HTTP and SSE client used with VITE_GRAPHQL_URL
   src/backendSamples.js  # GraphQL server samples in 10 backend languages
-  vite.config.js   # Vite config (GitHub Pages base path + /graphql dev proxy)
+  vite.config.js   # Vite config (GitHub Pages base path, /graphql dev proxy, browser build of src/)
 .github/workflows/
   ci.yml           # Backend tests plus website lint/test/build on push and PRs
   deploy-pages.yml # Builds website/ and publishes it to GitHub Pages
@@ -120,62 +121,81 @@ explore the schema and run the operations below. Stop the server with Ctrl+C or
 ## Learning website
 
 The React learning website includes a GraphQL primer, side-by-side server samples
-for ten backend languages, practical tips, and an interactive API Explorer that
-runs requests against this service.
+for ten backend languages, practical tips, and an interactive **GraphQL
+Playground** that runs this service's schema and resolvers.
 
 The site is published with GitHub Pages at
-<https://charles2ke.github.io/GraphQL/>. Every push to `main` is deployed by the
+<https://charles2ke.github.io/GraphQL/> (the playground is at
+<https://charles2ke.github.io/GraphQL/#playground>). Every push to `main` is
+deployed by the
 [`Deploy website to GitHub Pages`](.github/workflows/deploy-pages.yml) workflow;
-the workflow can also be run manually from the Actions tab. The workflow enables
-Pages and forces its build type to GitHub Actions, so the built website — not the
-Jekyll-rendered README — is what gets served. If the deployment ever fails to
-update the Pages configuration, set **Settings → Pages → Source** to
-**GitHub Actions** once and re-run the workflow.
+the workflow can also be run manually from the Actions tab.
+
+Pages should use **Settings → Pages → Source → GitHub Actions**, so that only
+the built website is published. This is a one-time change that only a repository
+admin can make; the workflow's token cannot change it. While the source is still
+**Deploy from a branch**, GitHub also runs its own `pages-build-deployment`
+workflow on every push, which publishes this README rendered with Jekyll. The
+deploy workflow then deploys the website again once that run completes, so the
+website is the last deployment, and it logs a warning that names the setting.
 
 ```bash
+npm ci             # at the repository root: the playground bundles src/
 cd website
 npm install
 npm run dev
 ```
 
-Keep the API server running on port `4000`, then open the URL printed by Vite
-(normally <http://localhost:5173>). The API Explorer is available at
-`/#explorer`. During development, Vite proxies `/graphql` (including
-`/graphql/stream`) to the local API. To target a different API, start Vite with
-`VITE_GRAPHQL_URL` set to its GraphQL endpoint; subscriptions then use
-`$VITE_GRAPHQL_URL/stream`.
+Open the URL printed by Vite (normally <http://localhost:5173>). The playground
+is at `/#playground` (`/#explorer` still works). By default it runs entirely in
+the browser: it bundles the schema, resolvers, validation rules, query depth
+limit and pub/sub from `src/`, so no server is needed. Data lives in memory and
+resets when the page reloads.
 
-The API Explorer offers:
+To send operations to a running API instead, start Vite with `VITE_GRAPHQL_URL`
+set to its GraphQL endpoint; subscriptions then use `$VITE_GRAPHQL_URL/stream`.
+For the local API on port `4000`, use the path, which Vite proxies (including
+`/graphql/stream`):
+
+```bash
+npm start                               # at the repository root
+cd website && VITE_GRAPHQL_URL=/graphql npm run dev
+```
+
+The playground offers:
 
 - Ready-made examples for users and posts (search, pagination, create, update,
   delete), the finance queries, and subscriptions, plus the full list of root
   fields and their arguments.
 - A **Variables (JSON)** editor; invalid JSON is reported before anything is sent.
-- **Subscriptions** streamed live over `/graphql/stream` (Server-Sent Events) with
-  an event counter and a **Stop** button. Run a matching mutation in another tab
-  to see events arrive.
-- <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Enter</kbd> to run, plus the HTTP status,
-  duration, and `X-Request-Id` of every response for correlating with server logs.
+- **Subscriptions** in a **Live events** panel with an event counter and a
+  **Stop** button. Queries and mutations keep working while it listens, so run a
+  matching mutation (for example **Create user**) to see events arrive. With
+  `VITE_GRAPHQL_URL`, subscriptions stream over `/graphql/stream` (Server-Sent
+  Events).
+- <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Enter</kbd> to run, plus the status and
+  duration of every response, and the `X-Request-Id` for correlating with server
+  logs when a server is used.
 
 To build the same static site that GitHub Pages deploys:
 
 ```bash
 cd website
 GITHUB_PAGES=true npm run build   # output in website/dist
-npm run preview                   # serve the production build locally
+GITHUB_PAGES=true npm run preview # serve it at http://localhost:4173/GraphQL/
 npm run lint                      # Oxlint
-npm test                          # node:test unit tests for the Explorer client
+npm test                          # node:test unit tests (GraphQL client, in-browser API)
 ```
 
 ## Tests
 
 ```bash
-npm test                  # backend suite (node:test), incl. the Explorer examples contract
-cd website && npm test    # website unit tests (GraphQL HTTP/SSE client)
+npm test                  # backend suite (node:test), incl. the playground examples contract
+cd website && npm test    # website unit tests (GraphQL HTTP/SSE client, in-browser API)
 ```
 
-The root suite also runs every API Explorer example against the real schema
-and checks the Explorer's field list against it, so the website cannot drift
+The root suite also runs every playground example against the real schema
+and checks the playground's field list against it, so the website cannot drift
 from the API.
 
 ## Continuous integration
@@ -184,7 +204,8 @@ The [`CI`](.github/workflows/ci.yml) workflow runs on every push to `main`, on
 every pull request, and on demand from the Actions tab. It has two jobs:
 
 - **Backend tests** — `npm ci` then `npm test` (node:test) at the repository root.
-- **Website lint and build** — `npm ci`, `npm run lint` (Oxlint), `npm test`
+- **Website lint and build** — `npm ci` at the repository root (the playground
+  bundles `src/`), then `npm ci`, `npm run lint` (Oxlint), `npm test`
   and `GITHUB_PAGES=true npm run build` inside `website/`, matching what the
   Pages deployment builds.
 

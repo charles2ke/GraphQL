@@ -1,4 +1,4 @@
-// Dependency-free GraphQL client helpers used by the API Explorer. Kept free
+// Dependency-free GraphQL client helpers used by the playground. Kept free
 // of Vite/React specifics so they can be unit tested with `node --test`.
 
 const OPERATION_TYPES = new Set(['query', 'mutation', 'subscription'])

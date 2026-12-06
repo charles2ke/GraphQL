@@ -6,6 +6,17 @@ on:
   push:
     branches:
       - main
+  # While Settings > Pages > Source is "Deploy from a branch", GitHub also runs
+  # its legacy Pages build (workflow name "pages-build-deployment", shown as
+  # "pages build and deployment") on every push, which renders the README with
+  # Jekyll and usually finishes after this workflow, replacing the website.
+  # Deploy again once it completes so the website is always the last
+  # deployment. This never fires once the source is "GitHub Actions", and
+  # cannot loop: this workflow never pushes, which is what starts the legacy
+  # build.
+  workflow_run:
+    workflows: ["pages-build-deployment"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -27,33 +38,36 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v6
         with:
-          # Enables Pages and switches the source to GitHub Actions so the built
-          # website is published instead of the Jekyll-rendered README.
+          # Enables Pages with the GitHub Actions source if Pages is not enabled
+          # yet. It cannot change the source of an existing site.
           enablement: true
 
-      - name: Ensure Pages build type is GitHub Actions
-        # When Pages was previously configured with the "Deploy from a branch"
-        # source, GitHub keeps running the legacy Jekyll build, which republishes
-        # the README over this workflow's deployment. Force the build type back to
-        # "workflow" so only the built website is served.
+      - name: Check GitHub Pages source
+        # GITHUB_TOKEN can read but not change the Pages settings (that needs
+        # admin rights), so only the repository owner can switch the source.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api \
-            --method PUT \
-            -H "Accept: application/vnd.github+json" \
-            "/repos/${GITHUB_REPOSITORY}/pages" \
-            -f build_type=workflow \
-            || echo "Could not update the Pages build type; set Settings > Pages > Source to 'GitHub Actions' manually."
+          build_type=$(gh api "/repos/${GITHUB_REPOSITORY}/pages" --jq .build_type) || build_type=unknown
+          if [ "$build_type" != "workflow" ]; then
+            echo "::warning title=GitHub Pages source::Expected the Pages build type 'workflow' (Source: GitHub Actions) but found '${build_type}'. With 'Deploy from a branch', GitHub republishes the README on every push and this workflow redeploys the website after it. Set Settings > Pages > Source to 'GitHub Actions' to publish only the website."
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: website/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            website/package-lock.json
 
-      - name: Install dependencies
+      # The playground bundles the API's schema and resolvers from src/, which
+      # import graphql and @graphql-tools/schema from the root package.
+      - name: Install API dependencies
+        run: npm ci
+
+      - name: Install website dependencies
         working-directory: website
         run: npm ci
 
