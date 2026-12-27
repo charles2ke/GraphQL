@@ -1,21 +1,18 @@
 # Security Policy
 
-## Supported Versions
+## Supported versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
-
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+Security fixes are developed on the default branch. Earlier versions are not
+guaranteed to receive fixes.
 
 ## Reporting a Vulnerability
 
-Use this section to tell people how to report a vulnerability.
+Please use GitHub's private vulnerability reporting on the repository's
+[security advisories page](https://github.com/charles2ke/GraphQL/security/advisories).
+If private reporting is unavailable, contact the repository maintainers
+privately before disclosing details; do not open a public issue with sensitive
+details.
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+This is a demo service without inbound authentication or authorization. See
+the production-readiness limitations in the [README](README.md#production-readiness)
+before deploying it.
