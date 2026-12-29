@@ -47,6 +47,18 @@ export const explorerExamples = [
     variables: { authorId: '1' },
   },
   {
+    id: 'posts-connection',
+    group: 'Users & posts',
+    label: 'Page through posts',
+    query: `query PostsPage($first: Int, $after: String) {
+  postsConnection(first: $first, after: $after) {
+    edges { node { id title } }
+    pageInfo { hasNextPage endCursor }
+  }
+}`,
+    variables: { first: 1, after: null },
+  },
+  {
     id: 'create-user',
     group: 'Users & posts',
     label: 'Create user',
@@ -173,9 +185,11 @@ export const schemaFields = {
     user: ['id'],
     posts: ['search', 'authorId', 'limit', 'offset'],
     post: ['id'],
-    portfolioOverview: ['accountId', 'from', 'to', 'limit', 'offset'],
-    tradeHistory: ['accountId', 'symbol', 'side', 'status', 'from', 'to', 'limit', 'offset'],
-    taxEstimate: ['taxYear', 'accountId', 'symbol', 'from', 'to', 'limit', 'offset'],
+    usersConnection: ['search', 'first', 'after'],
+    postsConnection: ['search', 'authorId', 'first', 'after'],
+    portfolioOverview: ['accountId', 'from', 'to', 'limit', 'offset', 'after'],
+    tradeHistory: ['accountId', 'symbol', 'side', 'status', 'from', 'to', 'limit', 'offset', 'after'],
+    taxEstimate: ['taxYear', 'accountId', 'symbol', 'from', 'to', 'limit', 'offset', 'after'],
   },
   Mutation: {
     createUser: ['name', 'email'],

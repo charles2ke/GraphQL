@@ -1,5 +1,7 @@
 import { GraphQLError } from 'graphql';
 
+import { loadersFor } from './data/loaders.js';
+import { InvalidCursorError, decodeCursor, encodeCursor } from './pagination/cursor.js';
 import { pubsub as defaultPubSub, TOPICS } from './streaming/pubsub.js';
 import { validateFinanceArgs, validatePagination } from './validation/financeArgs.js';
 import { parsePostInput, parseUserInput } from './validation/userPostArgs.js';
@@ -53,6 +55,36 @@ function paginationOrThrow(args) {
   return args;
 }
 
+const MAX_CONNECTION_SIZE = 100;
+
+/**
+ * Builds a Relay-style connection. `list` receives `{ afterId, limit }` and is
+ * asked for one extra record, which tells whether there is a next page.
+ */
+function toConnection(kind, { first, after }, list) {
+  const size = first ?? 20;
+  if (size < 1 || size > MAX_CONNECTION_SIZE) throw invalidInput([`first must be between 1 and ${MAX_CONNECTION_SIZE}`]);
+
+  let afterId;
+  try {
+    if (after !== undefined && after !== null) afterId = decodeCursor(kind, after);
+  } catch (error) {
+    throw invalidInput([error.message]);
+  }
+
+  const records = list({ afterId, limit: size + 1 });
+  const edges = records.slice(0, size).map((node) => ({ cursor: encodeCursor(kind, node.id), node }));
+  return {
+    edges,
+    pageInfo: {
+      hasNextPage: records.length > size,
+      hasPreviousPage: afterId !== undefined,
+      startCursor: edges[0]?.cursor ?? null,
+      endCursor: edges.at(-1)?.cursor ?? null,
+    },
+  };
+}
+
 /** Emails are unique case-insensitively; `exceptId` lets a user keep their own. */
 function assertEmailAvailable(store, email, exceptId) {
   const owner = store.findUserByEmail(email);
@@ -79,6 +111,7 @@ async function runFinanceResolver(name, args, context, resolve, options = {}) {
     return result;
   } catch (error) {
     if (error instanceof GraphQLError) throw error;
+    if (error instanceof InvalidCursorError) throw invalidInput([error.message]);
     context.logger?.error?.('finance resolver failed', { resolver: name, category: 'internal', error: error?.message ?? String(error) });
     throw new GraphQLError('Finance query failed. Please retry later.', {
       extensions: { code: 'INTERNAL_SERVER_ERROR', category: 'internal' },
@@ -96,6 +129,10 @@ export const resolvers = {
     user: (_parent, { id }, { store }) => store.getUser(id),
     posts: (_parent, args, { store }) => store.listPosts(paginationOrThrow(args)),
     post: (_parent, { id }, { store }) => store.getPost(id),
+    usersConnection: (_parent, { search, ...page }, { store }) =>
+      toConnection('user', page, (range) => store.listUsers({ search, ...range })),
+    postsConnection: (_parent, { search, authorId, ...page }, { store }) =>
+      toConnection('post', page, (range) => store.listPosts({ search, authorId, ...range })),
     portfolioOverview: (_parent, args, context) => runFinanceResolver('portfolioOverview', args, context, () => context.finance.portfolioOverview(args)),
     tradeHistory: (_parent, args, context) => runFinanceResolver('tradeHistory', args, context, () => context.finance.tradeHistory(args)),
     taxEstimate: (_parent, args, context) =>
@@ -195,11 +232,11 @@ export const resolvers = {
   },
 
   User: {
-    posts: (user, _args, { store }) => store.listPostsByAuthor(user.id),
+    posts: (user, _args, context) => loadersFor(context).postsByAuthor.load(user.id),
   },
 
   Post: {
     // Subscription events carry the author captured when they were published.
-    author: (post, _args, { store }) => post.author ?? store.getUser(post.authorId),
+    author: (post, _args, context) => post.author ?? loadersFor(context).userById.load(post.authorId),
   },
 };

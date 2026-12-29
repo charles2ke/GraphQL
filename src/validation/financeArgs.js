@@ -32,6 +32,9 @@ export function validateFinanceArgs(args, { requireTaxYear = false } = {}) {
     issues.push('from must be earlier than or equal to to');
   }
   issues.push(...validatePagination(args));
+  if (args.after !== undefined && args.after !== null && args.offset !== undefined && args.offset !== null) {
+    issues.push('after and offset cannot be combined');
+  }
   if (requireTaxYear && (args.taxYear === undefined || args.taxYear === null)) {
     issues.push('taxYear query parameter is required');
   } else if (requireTaxYear && (!isGraphQLInt(args.taxYear) || args.taxYear < 1900 || args.taxYear > 9999)) {

@@ -6,7 +6,10 @@ import cors from 'cors';
 import express from 'express';
 import { NoSchemaIntrospectionCustomRule } from 'graphql';
 
+import { createApiKeyAuthenticator } from './auth/apiKeys.js';
+import { createRequestGuards } from './auth/middleware.js';
 import { loadCorsOptions } from './config/cors.js';
+import { loadSecurityConfig } from './config/security.js';
 import { loadServerConfig } from './config/server.js';
 import { store as defaultStore } from './data/store.js';
 import { createExportRouter } from './export/router.js';
@@ -19,6 +22,9 @@ import { createApolloServer } from './server.js';
 import { pubsub as defaultPubsub } from './streaming/pubsub.js';
 import { createStreamRouter } from './streaming/sseRouter.js';
 import { createDepthLimitRule } from './validation/depthLimit.js';
+import { createOperationGuardPlugin } from './validation/operationGuardPlugin.js';
+import { createOperationLimiter } from './validation/operationLimits.js';
+import { loadPersistedOperations } from './validation/persistedOperations.js';
 
 // Extra time on top of the drain period before the process is force-exited.
 const FORCE_EXIT_MARGIN_MS = 5000;
@@ -74,10 +80,16 @@ export function createSignalHandler({
  *
  * `shutdown()` is idempotent: it ends open SSE streams, stops accepting
  * connections, lets in-flight requests finish (forcing sockets closed after
- * `config.shutdownTimeoutMs`) and finally flushes the finance cache.
+ * `config.shutdownTimeoutMs`) and finally flushes the finance cache and closes
+ * the store.
+ *
+ * `authenticate` replaces the API key check; see createApiKeyAuthenticator for
+ * the contract.
  */
 export async function createApp({
   config = loadServerConfig(),
+  security = loadSecurityConfig(),
+  authenticate,
   // Cross-origin access is restricted to the CORS_ALLOWED_ORIGINS allow-list so
   // a malicious page can never read GraphQL or export responses.
   corsOptions = loadCorsOptions(),
@@ -87,12 +99,25 @@ export async function createApp({
   metrics = defaultMetrics,
   pubsub = defaultPubsub,
 } = {}) {
-  const schema = createSchema();
+  const { authRequired } = security;
+  if (!authRequired && security.production) logger.warn('authentication is disabled in production');
+  if (authRequired && !authenticate && security.apiKeys.length === 0) {
+    logger.warn('authentication is required but AUTH_API_KEYS is empty, so every operation will be denied');
+  }
+
+  // Loaded on demand: only federated deployments need the subgraph library.
+  const buildSchema = security.federation ? (await import('./federation.js')).createSubgraphSchema : createSchema;
+  const schema = buildSchema({ authRequired });
   const app = express();
+  app.set('trust proxy', security.trustProxyHops);
   const httpServer = createServer(app);
   const shutdownController = new AbortController();
 
   const validationRules = [createDepthLimitRule(config.maxQueryDepth)];
+  const checkLimits = createOperationLimiter({ schema, maxComplexity: security.maxComplexity, maxAliases: security.maxAliases });
+  const persistedOperations = security.persistedOperationsFile
+    ? loadPersistedOperations(security.persistedOperationsFile)
+    : undefined;
 
   const apolloServer = createApolloServer({
     schema,
@@ -103,17 +128,23 @@ export async function createApp({
     validationRules,
     // Signals are handled by the caller so streams and caches shut down too.
     stopOnTerminationSignals: false,
-    plugins: [ApolloServerPluginDrainHttpServer({ httpServer, stopGracePeriodMillis: config.shutdownTimeoutMs })],
+    // Without an allow-list Apollo keeps its default: automatic persisted queries.
+    persistedQueries: persistedOperations && { cache: persistedOperations.apolloCache },
+    plugins: [
+      createOperationGuardPlugin({ checkLimits, persistedOperations }),
+      ApolloServerPluginDrainHttpServer({ httpServer, stopGracePeriodMillis: config.shutdownTimeoutMs }),
+    ],
   });
   await apolloServer.start();
 
-  // Every request shares the same in-memory store; the logger is scoped to
+  // Every request shares the same store; the logger is scoped to
   // the request so resolver logs can be correlated with access logs.
   const createContext = (req) => ({
     store,
     finance,
     metrics,
     pubsub,
+    principal: req.principal ?? null,
     requestId: req.requestId,
     logger: logger.child?.({ requestId: req.requestId }) ?? logger,
   });
@@ -136,14 +167,25 @@ export async function createApp({
     res.set('content-type', 'text/plain; version=0.0.4').send(metrics.toPrometheus());
   });
 
+  // Applies to everything that serves data; /graphql includes /graphql/stream.
+  // CORS runs first so browsers can read rejections and preflights need no key.
+  app.use(
+    ['/graphql', '/export'],
+    cors(corsOptions),
+    createRequestGuards({
+      authRequired,
+      authenticate: authenticate ?? createApiKeyAuthenticator(security.apiKeys),
+      rateLimitPerMinute: security.rateLimitPerMinute,
+    })
+  );
+
   // Spreadsheet downloads (.xlsx) for the same data the GraphQL API serves.
-  app.use('/export', cors(corsOptions), createExportRouter({ store, finance, logger }));
+  app.use('/export', createExportRouter({ store, finance, logger, authRequired }));
 
   // Streaming endpoint (Server-Sent Events) for subscriptions and one-shot
   // operations, mounted before /graphql so it keeps its own body parsing.
   app.use(
     '/graphql/stream',
-    cors(corsOptions),
     express.json(),
     createStreamRouter({
       schema,
@@ -151,6 +193,8 @@ export async function createApp({
       metrics,
       // Apollo disables introspection itself; the stream endpoint must match.
       validationRules: config.introspection ? validationRules : [...validationRules, NoSchemaIntrospectionCustomRule],
+      checkLimits,
+      persistedOperations,
       shutdownSignal: shutdownController.signal,
       contextValue: ({ req }) => createContext(req),
     })
@@ -158,7 +202,6 @@ export async function createApp({
 
   app.use(
     '/graphql',
-    cors(corsOptions),
     express.json(),
     expressMiddleware(apolloServer, { context: async ({ req }) => createContext(req) })
   );
@@ -170,6 +213,7 @@ export async function createApp({
       // Drains the HTTP server via ApolloServerPluginDrainHttpServer.
       await apolloServer.stop();
       await finance.close?.();
+      store.close?.();
     })();
     return stopping;
   }

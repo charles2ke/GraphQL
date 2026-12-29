@@ -1,6 +1,7 @@
 import express from 'express';
 
-import { loadDataset, datasetNames } from './datasets.js';
+import { findAccessViolation } from '../auth/policy.js';
+import { datasets, loadDataset, datasetNames } from './datasets.js';
 import { buildWorkbook, XLSX_CONTENT_TYPE } from './xlsx.js';
 
 const ERROR_COLUMNS = [
@@ -19,17 +20,37 @@ const DEFAULT_MAX_EXPORT_ROWS = 10000;
  * `GET /export` lists the datasets, `GET /export/:dataset(.xlsx)` streams the
  * workbook. Finance datasets accept the same filter/pagination query
  * parameters as their GraphQL counterparts.
+ *
+ * With `authRequired`, listing needs an authenticated `req.principal` and each
+ * dataset needs its `scopes`.
  */
-export function createExportRouter({ store, finance, logger, maxExportRows = DEFAULT_MAX_EXPORT_ROWS } = {}) {
+export function createExportRouter({
+  store,
+  finance,
+  logger,
+  maxExportRows = DEFAULT_MAX_EXPORT_ROWS,
+  authRequired = false,
+} = {}) {
   const router = express.Router();
 
-  router.get('/', (_req, res) => {
+  /** Answers 401/403 and returns false when the caller lacks `scopes`. */
+  function authorize(req, res, scopes) {
+    const violation = authRequired ? findAccessViolation(req.principal, scopes) : null;
+    if (!violation) return true;
+    res.status(violation.code === 'UNAUTHENTICATED' ? 401 : 403).json({ error: violation.message, code: violation.code });
+    return false;
+  }
+
+  router.get('/', (req, res) => {
+    if (!authorize(req, res, [])) return;
     res.json({ datasets: datasetNames, format: 'xlsx' });
   });
 
   router.get('/:dataset', async (req, res) => {
     // Accept both /export/users and /export/users.xlsx.
     const name = req.params.dataset.replace(/\.xlsx$/i, '');
+    // Unknown names hold no data, so signed-in callers get the usual 404.
+    if (!authorize(req, res, Object.hasOwn(datasets, name) ? datasets[name].scopes : [])) return;
 
     try {
       const { filename, sheets, errors = [] } = await loadDataset(name, req.query, { store, finance, maxExportRows });

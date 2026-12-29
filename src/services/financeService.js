@@ -142,9 +142,9 @@ export function createFinanceService({
   }
 
   return {
-    async portfolioOverview({ accountId, from, to, limit, offset } = {}) {
+    async portfolioOverview({ accountId, from, to, limit, offset, after } = {}) {
       const [trading, portfolio] = await Promise.all([getTradingData(), getPortfolioData()]);
-      const positions = paginate(filterByAccount(portfolio.positions, accountId), { limit, offset }, pageLimits);
+      const positions = paginate(filterByAccount(portfolio.positions, accountId), { limit, offset, after }, { ...pageLimits, cursorKind: 'position' });
 
       return {
         ...aggregatePortfolio({
@@ -157,28 +157,29 @@ export function createFinanceService({
       };
     },
 
-    async tradeHistory({ limit, offset, ...filter } = {}) {
+    async tradeHistory({ limit, offset, after, ...filter } = {}) {
       const history = await collectHistory(filter);
-      const trades = paginate(history.trades, { limit, offset }, pageLimits);
+      const trades = paginate(history.trades, { limit, offset, after }, { ...pageLimits, cursorKind: 'trade' });
       const taxEvents = await mapTaxEvents(trades.items);
       const tradeIds = new Set(trades.items.map((trade) => trade.id));
 
       return {
         trades: trades.items,
-        orders: paginate(history.orders, { limit, offset }, pageLimits).items,
+        // The cursor follows trades; orders use the offset it resolved to.
+        orders: paginate(history.orders, { limit, offset: trades.pageInfo.offset }, pageLimits).items,
         taxEvents: filterTaxEvents(taxEvents.events, filter).filter((event) => tradeIds.has(event.tradeId)),
         pageInfo: trades.pageInfo,
         errors: [...history.errors, ...taxEvents.errors],
       };
     },
 
-    async taxEstimate({ taxYear, limit, offset, ...filter } = {}) {
+    async taxEstimate({ taxYear, limit, offset, after, ...filter } = {}) {
       const history = await collectHistory(filter);
       const taxEvents = await mapTaxEvents(history.trades);
       const filteredEvents = filterTaxEvents(taxEvents.events, filter);
       const estimate = await capture('tax-break', 'estimateTax', () => upstreams.taxBreak.estimateTax({ events: filteredEvents, taxYear }));
       const summary = estimate.error ? estimateTaxFromEvents(filteredEvents, taxYear) : estimate.data;
-      const events = paginate(summary.events ?? [], { limit, offset }, pageLimits);
+      const events = paginate(summary.events ?? [], { limit, offset, after }, { ...pageLimits, cursorKind: 'taxEvent' });
 
       return {
         ...summary,

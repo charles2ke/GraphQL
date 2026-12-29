@@ -12,24 +12,35 @@ const SSE_HEADERS = {
   'x-accel-buffering': 'no',
 };
 
-function readOperation(req) {
-  const source = req.method === 'GET' ? req.query : req.body ?? {};
-  const { query, operationName } = source;
-  let { variables } = source;
+/** Reads a parameter that is JSON text in query strings and an object in bodies. */
+function readJson(source, name) {
+  if (typeof source[name] !== 'string') return source[name];
+  try {
+    return JSON.parse(source[name]);
+  } catch {
+    throw new GraphQLError(`Invalid "${name}" parameter: expected JSON.`, { extensions: { code: 'BAD_USER_INPUT' } });
+  }
+}
 
-  if (typeof variables === 'string') {
-    try {
-      variables = JSON.parse(variables);
-    } catch {
-      throw new GraphQLError('Invalid "variables" parameter: expected JSON.', {
-        extensions: { code: 'BAD_USER_INPUT' },
-      });
-    }
+function readOperation(req, persistedOperations) {
+  const source = req.method === 'GET' ? req.query : req.body ?? {};
+  const { operationName } = source;
+  let { query } = source;
+  const variables = readJson(source, 'variables');
+
+  // Clients of the persisted operations allow-list may send only the hash.
+  const hash = persistedOperations && readJson(source, 'extensions')?.persistedQuery?.sha256Hash;
+  if (hash && query === undefined) {
+    query = persistedOperations.get(hash);
+    if (!query) throw new GraphQLError('PersistedQueryNotFound', { extensions: { code: 'PERSISTED_QUERY_NOT_FOUND' } });
   }
 
   if (typeof query !== 'string' || query.trim() === '') {
     throw new GraphQLError('A GraphQL "query" is required.', { extensions: { code: 'BAD_USER_INPUT' } });
   }
+
+  const notAllowed = persistedOperations?.check(query);
+  if (notAllowed) throw notAllowed;
 
   return { query, variables: variables ?? undefined, operationName: operationName ?? undefined };
 }
@@ -75,6 +86,8 @@ function waitForDrain(res, signal) {
  * transport covers every operation type.
  *
  * `validationRules` run in addition to the spec rules (e.g. the depth limit).
+ * `checkLimits` may reject a valid operation before it runs, and
+ * `persistedOperations` restricts requests to registered operations.
  * When `shutdownSignal` aborts, open streams end without a `complete` event,
  * telling clients to reconnect elsewhere, and new requests get a 503.
  */
@@ -85,6 +98,8 @@ export function createStreamRouter({
   logger,
   metrics,
   validationRules = [],
+  checkLimits,
+  persistedOperations,
   shutdownSignal,
 } = {}) {
   const router = express.Router();
@@ -110,7 +125,7 @@ export function createStreamRouter({
 
     let operation;
     try {
-      operation = readOperation(req);
+      operation = readOperation(req, persistedOperations);
     } catch (error) {
       res.status(400).json({ errors: [{ message: error.message, extensions: error.extensions }] });
       return;
@@ -127,6 +142,12 @@ export function createStreamRouter({
     const validationErrors = validate(schema, document, rules);
     if (validationErrors.length > 0) {
       res.status(400).json({ errors: validationErrors.map((error) => ({ message: error.message })) });
+      return;
+    }
+
+    const limitError = checkLimits?.({ document, operationName: operation.operationName, variables: operation.variables });
+    if (limitError) {
+      res.status(400).json({ errors: [{ message: limitError.message, extensions: limitError.extensions }] });
       return;
     }
 

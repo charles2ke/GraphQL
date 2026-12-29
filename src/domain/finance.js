@@ -1,3 +1,5 @@
+import { InvalidCursorError, decodeCursor, encodeCursor } from '../pagination/cursor.js';
+
 const money = (value) => Number(Number(value ?? 0).toFixed(2));
 
 export function normalizeAccount(account) {
@@ -158,12 +160,24 @@ export function filterSnapshots(snapshots, { from, to } = {}) {
 }
 
 /**
- * Offset/limit pagination that always reports the total so clients can build
- * page controls without a second round trip.
+ * Index of the record following the one named by `after`. The last match is
+ * used so duplicate upstream ids cannot make a client loop on one page.
  */
-export function paginate(records, { limit, offset = 0 } = {}, { defaultLimit = 25, maxLimit = 100 } = {}) {
+function offsetAfter(records, after, cursorKind) {
+  const id = decodeCursor(cursorKind, after);
+  const index = records.findLastIndex((record) => record.id === id);
+  if (index === -1) throw new InvalidCursorError('after refers to an item that is no longer in the results; restart from the first page');
+  return index + 1;
+}
+
+/**
+ * Offset/limit pagination that always reports the total so clients can build
+ * page controls without a second round trip. `after` (an endCursor) replaces the offset with the position of that record.
+ */
+export function paginate(records, { limit, offset, after } = {}, { defaultLimit = 25, maxLimit = 100, cursorKind = 'item' } = {}) {
   const totalCount = records.length;
-  const safeOffset = Number.isFinite(Number(offset)) ? Math.max(0, Math.trunc(Number(offset))) : 0;
+  const start = after === undefined || after === null ? offset : offsetAfter(records, after, cursorKind);
+  const safeOffset = Number.isFinite(Number(start)) ? Math.max(0, Math.trunc(Number(start))) : 0;
   const requested = limit === undefined || limit === null ? defaultLimit : Number(limit);
   const safeLimit = Math.min(Math.max(0, Number.isFinite(requested) ? Math.trunc(requested) : defaultLimit), maxLimit);
   const items = records.slice(safeOffset, safeOffset + safeLimit);
@@ -176,6 +190,7 @@ export function paginate(records, { limit, offset = 0 } = {}, { defaultLimit = 2
       offset: safeOffset,
       hasNextPage: safeOffset + items.length < totalCount,
       hasPreviousPage: safeOffset > 0,
+      endCursor: items.length > 0 ? encodeCursor(cursorKind, items.at(-1).id) : null,
     },
   };
 }

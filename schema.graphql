@@ -1,0 +1,314 @@
+"""
+Requires the caller to hold every listed scope when authentication is enabled.
+"""
+directive @auth(scopes: [String!]!) on FIELD_DEFINITION
+
+"""A normalized brokerage or tax account from the finance cluster."""
+type Account {
+  currency: String!
+  id: ID!
+  name: String!
+  provider: String!
+  type: String!
+}
+
+"""Position of a page within a cursor-paginated collection."""
+type CursorPageInfo {
+  """Pass as after to fetch the next page."""
+  endCursor: String
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
+  startCursor: String
+}
+
+"""A single execution fill for an order or trade."""
+type Fill {
+  executedAt: String!
+  id: ID!
+  price: Float!
+  quantity: Float!
+}
+
+"""Actionable upstream error details returned with partial finance data."""
+type FinanceUpstreamError {
+  """
+  Stable failure class: AUTH, RATE_LIMIT, TIMEOUT, NETWORK, UPSTREAM_CLIENT_ERROR, UPSTREAM_SERVER_ERROR or UNKNOWN.
+  """
+  category: String!
+  code: String!
+  message: String!
+
+  """True when retrying the request may succeed."""
+  retryable: Boolean!
+  source: String!
+
+  """HTTP status when the failure came from an upstream response."""
+  status: Int
+}
+
+"""A normalized holding/position with market value and unrealized P/L."""
+type Holding {
+  accountId: ID!
+  averageCost: Float!
+  id: ID!
+  marketPrice: Float!
+  marketValue: Float!
+  quantity: Float!
+  symbol: String!
+  unrealizedPnL: Float!
+}
+
+"""
+Errors use extensions.code: BAD_USER_INPUT (invalid arguments, details in
+extensions.details), NOT_FOUND (unknown id), CONFLICT (duplicate email, or
+deleting a user who still has posts), UNAUTHENTICATED (no credentials), or
+FORBIDDEN (missing scope).
+"""
+type Mutation {
+  """
+  Creates a post for an existing author. Title and content must be non-blank.
+  """
+  createPost(authorId: ID!, content: String!, title: String!): Post!
+
+  """
+  Creates a user. The name must be non-blank and the email valid and unique (case-insensitive).
+  """
+  createUser(email: String!, name: String!): User!
+
+  """Deletes a post and returns the deleted post."""
+  deletePost(id: ID!): Post!
+
+  """Deletes a user that has no posts and returns the deleted user."""
+  deleteUser(id: ID!): User!
+
+  """
+  Updates the provided fields of a post; omitted fields are unchanged and at least one is required.
+  """
+  updatePost(content: String, id: ID!, title: String): Post!
+
+  """
+  Updates the provided fields of a user; omitted fields are unchanged and at least one is required.
+  """
+  updateUser(email: String, id: ID!, name: String): User!
+}
+
+"""A normalized OpenTrading order."""
+type Order {
+  accountId: ID!
+  createdAt: String!
+  fills: [Fill!]!
+  id: ID!
+  limitPrice: Float
+  quantity: Float!
+  side: String!
+  status: String!
+  symbol: String!
+}
+
+"""Pagination metadata for finance collections."""
+type PageInfo {
+  """Pass as after to fetch the next page; null when the page is empty."""
+  endCursor: String
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
+  limit: Int!
+  offset: Int!
+  totalCount: Int!
+}
+
+"""A Portfolio-Watcher valuation snapshot."""
+type PerformanceSnapshot {
+  accountId: ID!
+  asOf: String!
+  cash: Float!
+  dayPnL: Float!
+  id: ID!
+  marketValue: Float!
+  totalPnL: Float!
+  totalValue: Float!
+}
+
+"""
+Cross-source portfolio overview composed from OpenTrading and Portfolio-Watcher.
+"""
+type PortfolioOverview {
+  accounts: [Account!]!
+  currency: String!
+  errors: [FinanceUpstreamError!]!
+
+  """Pagination metadata for the returned positions."""
+  pageInfo: PageInfo!
+  performance: [PerformanceSnapshot!]!
+  positions: [Holding!]!
+  totalMarketValue: Float!
+  totalUnrealizedPnL: Float!
+}
+
+"""A piece of content written by a user."""
+type Post {
+  """The user who wrote the post."""
+  author: User!
+  content: String!
+  id: ID!
+  title: String!
+}
+
+type PostConnection {
+  edges: [PostEdge!]!
+  pageInfo: CursorPageInfo!
+}
+
+type PostEdge {
+  cursor: String!
+  node: Post!
+}
+
+type Query {
+  """
+  Unified finance overview with accounts, positions, snapshots, and P/L.
+  Date bounds (from/to, inclusive ISO-8601) apply to performance snapshots;
+  limit/offset paginate the returned positions. On every finance field, after
+  (pageInfo.endCursor of the previous page) can replace offset.
+  """
+  portfolioOverview(accountId: ID, after: String, from: String, limit: Int, offset: Int, to: String): PortfolioOverview!
+
+  """A single post by id, or null when not found."""
+  post(id: ID!): Post
+
+  """
+  Posts, optionally filtered by author and a case-insensitive search over
+  title and content, then paginated with limit/offset. Omitting limit
+  returns every match.
+  """
+  posts(authorId: ID, limit: Int, offset: Int, search: String): [Post!]!
+
+  """Posts in id order with cursor pagination; see usersConnection."""
+  postsConnection(after: String, authorId: ID, first: Int = 20, search: String): PostConnection!
+
+  """
+  Tax estimate derived from normalized trading activity. Totals always cover
+  every matching event; limit/offset only paginate the returned events.
+  """
+  taxEstimate(accountId: ID, after: String, from: String, limit: Int, offset: Int, symbol: String, taxYear: Int!, to: String): TaxEstimateSummary!
+
+  """
+  OpenTrading trades/orders mapped to tax-break tax events.
+  Trades and orders can be filtered by account, symbol, side, status, and an
+  inclusive ISO-8601 execution date range, then paginated.
+  """
+  tradeHistory(accountId: ID, after: String, from: String, limit: Int, offset: Int, side: String, status: String, symbol: String, to: String): TradeHistory!
+
+  """A single user by id, or null when not found."""
+  user(id: ID!): User
+
+  """
+  Users, optionally filtered by a case-insensitive search over name and
+  email, then paginated with limit/offset. Omitting limit returns every match.
+  """
+  users(limit: Int, offset: Int, search: String): [User!]!
+
+  """
+  Users in id order with cursor pagination, which stays stable while users
+  are created or deleted. first must be between 1 and 100.
+  """
+  usersConnection(after: String, first: Int = 20, search: String): UserConnection!
+}
+
+"""
+Streaming operations delivered over Server-Sent Events at /graphql/stream.
+"""
+type Subscription {
+  """Emitted whenever a post is created, optionally filtered by author."""
+  postCreated(authorId: ID): Post!
+
+  """
+  Emitted whenever a post is deleted, carrying the deleted post, optionally filtered by author.
+  """
+  postDeleted(authorId: ID): Post!
+
+  """Emitted whenever a post is updated, optionally filtered by author."""
+  postUpdated(authorId: ID): Post!
+
+  """Emitted whenever a user is created."""
+  userCreated: User!
+
+  """Emitted whenever a user is deleted, carrying the deleted user."""
+  userDeleted: User!
+
+  """Emitted whenever a user is updated."""
+  userUpdated: User!
+}
+
+"""Tax estimate summary traceable to underlying tax events."""
+type TaxEstimateSummary {
+  currency: String!
+  errors: [FinanceUpstreamError!]!
+  estimatedTax: Float!
+  events: [TaxEvent!]!
+
+  """Pagination metadata for the returned tax events."""
+  pageInfo: PageInfo!
+  realizedGain: Float!
+  taxRate: Float!
+  taxYear: Int!
+  totalCostBasis: Float!
+  totalProceeds: Float!
+}
+
+"""A tax-relevant event derived from trading activity."""
+type TaxEvent {
+  costBasis: Float!
+  holdingPeriod: String!
+  id: ID!
+  occurredAt: String!
+  proceeds: Float!
+  quantity: Float!
+  realizedGain: Float!
+  symbol: String!
+  tradeId: ID!
+}
+
+"""A normalized OpenTrading trade."""
+type Trade {
+  accountId: ID!
+  executedAt: String!
+  fills: [Fill!]!
+  id: ID!
+  orderId: ID!
+  price: Float!
+  quantity: Float!
+  side: String!
+  status: String!
+  symbol: String!
+}
+
+"""Trade/order history enriched with tax-relevant events."""
+type TradeHistory {
+  errors: [FinanceUpstreamError!]!
+  orders: [Order!]!
+
+  """Pagination metadata for the returned trades."""
+  pageInfo: PageInfo!
+  taxEvents: [TaxEvent!]!
+  trades: [Trade!]!
+}
+
+"""A person who can author posts."""
+type User {
+  email: String!
+  id: ID!
+  name: String!
+
+  """Posts written by this user."""
+  posts: [Post!]!
+}
+
+type UserConnection {
+  edges: [UserEdge!]!
+  pageInfo: CursorPageInfo!
+}
+
+type UserEdge {
+  cursor: String!
+  node: User!
+}
