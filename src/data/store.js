@@ -7,12 +7,12 @@
  */
 
 /** Seed data used whenever a fresh store is created. */
-const seedUsers = [
+export const seedUsers = [
   { id: '1', name: 'Ada Lovelace', email: 'ada@example.com' },
   { id: '2', name: 'Alan Turing', email: 'alan@example.com' },
 ];
 
-const seedPosts = [
+export const seedPosts = [
   {
     id: '1',
     title: 'Hello GraphQL',
@@ -28,17 +28,22 @@ const seedPosts = [
 ];
 
 /** Lower-cased search term, or `null` when no filtering was requested. */
-function normalizeSearch(search) {
+export function normalizeSearch(search) {
   const term = typeof search === 'string' ? search.trim().toLowerCase() : '';
   return term === '' ? null : term;
 }
 
 const containsTerm = (term, ...values) => values.some((value) => value.toLowerCase().includes(term));
 
-/** Offset/limit slice; an omitted limit returns everything after the offset. */
-function paginate(items, { limit, offset } = {}) {
+/**
+ * Offset/limit slice; an omitted limit returns everything after the offset.
+ * `afterId` first skips every record up to that id. Ids only ever grow, so
+ * this works even when the record itself has been deleted.
+ */
+function paginate(items, { afterId, limit, offset } = {}) {
+  const candidates = afterId === undefined || afterId === null ? items : items.filter((item) => Number(item.id) > Number(afterId));
   const start = offset ?? 0;
-  return limit === undefined || limit === null ? items.slice(start) : items.slice(start, start + limit);
+  return limit === undefined || limit === null ? candidates.slice(start) : candidates.slice(start, start + limit);
 }
 
 /**
@@ -71,29 +76,32 @@ export function createStore() {
 
   return {
     /** Users matching a case-insensitive name/email search, then paginated. */
-    listUsers: ({ search, limit, offset } = {}) => {
+    listUsers: ({ search, ...page } = {}) => {
       const term = normalizeSearch(search);
       const matching = term ? users.filter((user) => containsTerm(term, user.name, user.email)) : users;
-      return paginate(matching, { limit, offset });
+      return paginate(matching, page);
     },
     getUser: (id) => users.find((user) => user.id === id) ?? null,
+    getUsersByIds: (ids) => users.filter((user) => ids.includes(user.id)),
     /** Case-insensitive lookup used to keep emails unique. */
     findUserByEmail: (email) => {
       const normalized = String(email).trim().toLowerCase();
       return users.find((user) => user.email.toLowerCase() === normalized) ?? null;
     },
     /** Posts filtered by author and a case-insensitive title/content search, then paginated. */
-    listPosts: ({ search, authorId, limit, offset } = {}) => {
+    listPosts: ({ search, authorId, ...page } = {}) => {
       const term = normalizeSearch(search);
       const matching = posts.filter(
         (post) =>
           (authorId === undefined || authorId === null || post.authorId === authorId) &&
           (!term || containsTerm(term, post.title, post.content))
       );
-      return paginate(matching, { limit, offset });
+      return paginate(matching, page);
     },
     getPost: (id) => posts.find((post) => post.id === id) ?? null,
+    getPostsByIds: (ids) => posts.filter((post) => ids.includes(post.id)),
     listPostsByAuthor: (authorId) => posts.filter((post) => post.authorId === authorId),
+    listPostsByAuthors: (authorIds) => posts.filter((post) => authorIds.includes(post.authorId)),
 
     createUser: ({ name, email }) => {
       const user = { id: String(nextUserId++), name, email };

@@ -10,7 +10,9 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "node --test \"test/**/*.test.js\""
+    "test": "node --test \"test/**/*.test.js\"",
+    "schema:check": "node scripts/schema-check.js",
+    "schema:update": "node scripts/schema-check.js --update"
   },
   "keywords": [
     "graphql",
@@ -21,10 +23,13 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@apollo/server": "^5.5.1",
+    "@apollo/subgraph": "~2.14.4",
     "@as-integrations/express5": "^1.1.2",
     "@graphql-tools/schema": "^10.1.1",
     "cors": "^2.8.6",
+    "dataloader": "^2.2.3",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.6",
     "graphql": "^16.14.2"
   }
 }

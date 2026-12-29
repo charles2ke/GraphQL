@@ -18,6 +18,7 @@ import { createSchema } from '../../src/schema.js'
 import { createFinanceService } from '../../src/services/financeService.js'
 import { createPubSub } from '../../src/streaming/pubsub.js'
 import { createDepthLimitRule } from '../../src/validation/depthLimit.js'
+import { createOperationLimiter } from '../../src/validation/operationLimits.js'
 
 /** Serializes an error like Apollo Server, with a default `extensions.code`. */
 function formatError(error, code) {
@@ -34,11 +35,12 @@ const serialize = (body) => JSON.parse(JSON.stringify(body))
 export function createBrowserApi({ now = () => performance.now() } = {}) {
   const schema = createSchema()
   const rules = [...specifiedRules, createDepthLimitRule(DEFAULT_MAX_QUERY_DEPTH)]
+  const checkLimits = createOperationLimiter({ schema })
   // An empty environment selects the mock connectors and the in-memory cache.
   const context = { store: createStore(), finance: createFinanceService({ config: loadFinanceConfig({}) }), pubsub: createPubSub() }
 
   /** Parses and validates; `errors` and `code` describe why the server would answer 400. */
-  function prepare(query) {
+  function prepare(query, variables) {
     let document
     try {
       document = parse(query)
@@ -46,13 +48,15 @@ export function createBrowserApi({ now = () => performance.now() } = {}) {
       return { errors: [error], code: 'GRAPHQL_PARSE_FAILED' }
     }
     const errors = validate(schema, document, rules)
-    return errors.length > 0 ? { errors, code: 'GRAPHQL_VALIDATION_FAILED' } : { document }
+    if (errors.length > 0) return { errors, code: 'GRAPHQL_VALIDATION_FAILED' }
+    const limitError = checkLimits({ document, variables })
+    return limitError ? { errors: [limitError], code: limitError.extensions.code } : { document }
   }
 
   const argsFor = (document, variables, signal) => ({ schema, document, variableValues: variables, contextValue: { ...context, signal } })
 
   async function respond(query, variables, signal) {
-    const { document, errors, code } = prepare(query)
+    const { document, errors, code } = prepare(query, variables)
     if (errors) return { status: 400, body: { errors: errors.map((error) => formatError(error, code)) } }
 
     // Operations are sent without an operation name, as the HTTP client does.
@@ -90,9 +94,9 @@ export function createBrowserApi({ now = () => performance.now() } = {}) {
   async function streamOperation({ query, variables, signal, onOpen, onNext }) {
     if (signal?.aborted) return { ended: 'aborted', status: null, requestId: null }
 
-    const { document, errors } = prepare(query)
+    const { document, errors } = prepare(query, variables)
     if (errors) {
-      return { ended: 'rejected', status: 400, requestId: null, body: { errors: errors.map(({ message }) => ({ message })) } }
+      return { ended: 'rejected', status: 400, requestId: null, body: { errors: errors.map(({ message, extensions }) => ({ message, ...(extensions.code && { extensions }) })) } }
     }
 
     const args = argsFor(document, variables, signal)

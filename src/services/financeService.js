@@ -104,6 +104,7 @@ export function createFinanceService({
         trades: trades.data.map(normalizeTrade),
         orders: orders.data.map(normalizeOrder),
         errors: [accounts.error, trades.error, orders.error].filter(Boolean),
+        tradesFailed: Boolean(trades.error),
       };
     });
   }
@@ -119,6 +120,7 @@ export function createFinanceService({
         positions: positions.data.map(normalizePosition),
         snapshots: snapshots.data.map(normalizePerformanceSnapshot),
         errors: [positions.error, snapshots.error].filter(Boolean),
+        positionsFailed: Boolean(positions.error),
       };
     });
   }
@@ -138,13 +140,18 @@ export function createFinanceService({
       trades,
       orders,
       errors: [...trading.errors],
+      tradesFailed: trading.tradesFailed,
     };
   }
 
   return {
-    async portfolioOverview({ accountId, from, to, limit, offset } = {}) {
+    async portfolioOverview({ accountId, from, to, limit, offset, after } = {}) {
       const [trading, portfolio] = await Promise.all([getTradingData(), getPortfolioData()]);
-      const positions = paginate(filterByAccount(portfolio.positions, accountId), { limit, offset }, pageLimits);
+      const positions = paginate(filterByAccount(portfolio.positions, accountId), { limit, offset, after }, {
+        ...pageLimits,
+        cursorKind: 'position',
+        incomplete: portfolio.positionsFailed,
+      });
 
       return {
         ...aggregatePortfolio({
@@ -157,28 +164,35 @@ export function createFinanceService({
       };
     },
 
-    async tradeHistory({ limit, offset, ...filter } = {}) {
+    async tradeHistory({ limit, offset, after, ...filter } = {}) {
       const history = await collectHistory(filter);
-      const trades = paginate(history.trades, { limit, offset }, pageLimits);
+      const trades = paginate(history.trades, { limit, offset, after }, { ...pageLimits, cursorKind: 'trade', incomplete: history.tradesFailed });
+      // A cursor that a failed trade read cannot locate has no known position for orders either.
+      const unlocated = history.tradesFailed && after != null && trades.items.length === 0;
       const taxEvents = await mapTaxEvents(trades.items);
       const tradeIds = new Set(trades.items.map((trade) => trade.id));
 
       return {
         trades: trades.items,
-        orders: paginate(history.orders, { limit, offset }, pageLimits).items,
+        // The cursor follows trades; orders use the offset it resolved to.
+        orders: unlocated ? [] : paginate(history.orders, { limit, offset: trades.pageInfo.offset }, pageLimits).items,
         taxEvents: filterTaxEvents(taxEvents.events, filter).filter((event) => tradeIds.has(event.tradeId)),
         pageInfo: trades.pageInfo,
         errors: [...history.errors, ...taxEvents.errors],
       };
     },
 
-    async taxEstimate({ taxYear, limit, offset, ...filter } = {}) {
+    async taxEstimate({ taxYear, limit, offset, after, ...filter } = {}) {
       const history = await collectHistory(filter);
       const taxEvents = await mapTaxEvents(history.trades);
       const filteredEvents = filterTaxEvents(taxEvents.events, filter);
       const estimate = await capture('tax-break', 'estimateTax', () => upstreams.taxBreak.estimateTax({ events: filteredEvents, taxYear }));
       const summary = estimate.error ? estimateTaxFromEvents(filteredEvents, taxYear) : estimate.data;
-      const events = paginate(summary.events ?? [], { limit, offset }, pageLimits);
+      const events = paginate(summary.events ?? [], { limit, offset, after }, {
+        ...pageLimits,
+        cursorKind: 'taxEvent',
+        incomplete: history.tradesFailed || taxEvents.errors.length > 0 || Boolean(estimate.error),
+      });
 
       return {
         ...summary,

@@ -120,19 +120,19 @@ function parseBody(text) {
   }
 }
 
-function requestInit({ query, variables, signal, accept }) {
+function requestInit({ query, variables, authorization, signal, accept }) {
   return {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: accept },
+    headers: { 'Content-Type': 'application/json', Accept: accept, ...(authorization?.trim() && { Authorization: authorization.trim() }) },
     body: JSON.stringify({ query, variables }),
     signal,
   }
 }
 
 /** Sends a query or mutation over HTTP and reports status, timing and request id. */
-export async function executeOperation({ url, query, variables, signal, fetchImpl = fetch, now = () => performance.now() }) {
+export async function executeOperation({ url, query, variables, authorization, signal, fetchImpl = fetch, now = () => performance.now() }) {
   const startedAt = now()
-  const response = await fetchImpl(url, requestInit({ query, variables, signal, accept: 'application/json' }))
+  const response = await fetchImpl(url, requestInit({ query, variables, authorization, signal, accept: 'application/json' }))
   const body = parseBody(await response.text())
 
   return {
@@ -154,10 +154,10 @@ export async function executeOperation({ url, query, variables, signal, fetchImp
  * - 'rejected': the server answered without a stream (validation error, 503),
  *   with the response in `body`.
  */
-export async function streamOperation({ url, query, variables, signal, onOpen, onNext, fetchImpl = fetch }) {
+export async function streamOperation({ url, query, variables, authorization, signal, onOpen, onNext, fetchImpl = fetch }) {
   let response
   try {
-    response = await fetchImpl(url, requestInit({ query, variables, signal, accept: 'text/event-stream' }))
+    response = await fetchImpl(url, requestInit({ query, variables, authorization, signal, accept: 'text/event-stream' }))
   } catch (error) {
     if (signal?.aborted) return { ended: 'aborted', status: null, requestId: null }
     throw error

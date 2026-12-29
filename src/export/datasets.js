@@ -50,6 +50,7 @@ function readParams(params = {}, { datasetName = 'export', validate = false, req
     to: optionalString('to'),
     limit: optionalInt('limit'),
     offset: optionalInt('offset'),
+    after: optionalString('after'),
     taxYear: optionalInt('taxYear'),
   };
 
@@ -151,18 +152,26 @@ const TAX_EVENT_COLUMNS = [
   { key: 'occurredAt', header: 'Occurred At' },
 ];
 
-/** Registry of everything the /export endpoint can produce. */
+/**
+ * Registry of everything the /export endpoint can produce. `scopes` mirrors
+ * the `@auth` policies of the GraphQL fields that serve the same data.
+ */
 export const datasets = {
   users: {
     filename: 'users',
+    scopes: ['users:read', 'posts:read'],
     async load(_params, { store }) {
       const users = store.listUsers();
+      const postCounts = new Map();
+      for (const { authorId } of store.listPostsByAuthors(users.map((user) => user.id))) {
+        postCounts.set(authorId, (postCounts.get(authorId) ?? 0) + 1);
+      }
       return {
         sheets: [
           {
             name: 'Users',
             columns: USER_COLUMNS,
-            rows: users.map((user) => ({ ...user, postCount: store.listPostsByAuthor(user.id).length })),
+            rows: users.map((user) => ({ ...user, postCount: postCounts.get(user.id) ?? 0 })),
           },
         ],
       };
@@ -171,8 +180,11 @@ export const datasets = {
 
   posts: {
     filename: 'posts',
+    scopes: ['posts:read', 'users:read'],
     async load(_params, { store }) {
       const posts = store.listPosts();
+      const authorIds = [...new Set(posts.map((post) => post.authorId))];
+      const authorNames = new Map(store.getUsersByIds(authorIds).map((user) => [user.id, user.name]));
       return {
         sheets: [
           {
@@ -180,7 +192,7 @@ export const datasets = {
             columns: POST_COLUMNS,
             rows: posts.map((post) => ({
               ...post,
-              authorName: store.getUser(post.authorId)?.name ?? '',
+              authorName: authorNames.get(post.authorId) ?? '',
             })),
           },
         ],
@@ -190,6 +202,7 @@ export const datasets = {
 
   portfolio: {
     filename: 'portfolio-overview',
+    scopes: ['finance:read'],
     financeArgs: { validate: true },
     async load(params, { finance }) {
       const overview = await finance.portfolioOverview(params);
@@ -206,6 +219,7 @@ export const datasets = {
 
   trades: {
     filename: 'trade-history',
+    scopes: ['finance:read'],
     financeArgs: { validate: true },
     async load(params, { finance }) {
       const history = await finance.tradeHistory(params);
@@ -222,6 +236,7 @@ export const datasets = {
 
   'tax-estimate': {
     filename: 'tax-estimate',
+    scopes: ['finance:read'],
     financeArgs: { validate: true, requireTaxYear: true },
     async load(params, { finance }) {
       const summary = await finance.taxEstimate(params);
@@ -257,7 +272,7 @@ export const datasetNames = Object.keys(datasets);
  * @throws {Error & {statusCode: number}} when the dataset is unknown or params are invalid
  */
 export async function loadDataset(name, params, context) {
-  const dataset = datasets[name];
+  const dataset = Object.hasOwn(datasets, name) ? datasets[name] : undefined;
   if (!dataset) {
     throw Object.assign(new Error(`unknown dataset "${name}"`), { statusCode: 404, datasets: datasetNames });
   }

@@ -1,0 +1,49 @@
+name: Schema check
+
+on:
+  pull_request:
+    # Label changes re-run the check, so adding the override label takes effect.
+    # `edited` covers retargeting the pull request to another base branch.
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: schema-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  schema:
+    name: Schema snapshot and breaking changes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Breaking changes need the "breaking-schema-change" label.
+      - name: Compare with the base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          ALLOW_BREAKING: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-schema-change') }}
+        run: |
+          git fetch --depth=1 origin "$BASE_REF"
+          args=()
+          if git cat-file -e FETCH_HEAD:schema.graphql 2>/dev/null; then
+            git show FETCH_HEAD:schema.graphql > "$RUNNER_TEMP/base.graphql"
+            args+=(--base "$RUNNER_TEMP/base.graphql")
+          else
+            echo "::notice::The base branch has no schema.graphql yet; only the snapshot is checked."
+          fi
+          if [ "$ALLOW_BREAKING" = "true" ]; then args+=(--allow-breaking); fi
+          npm run schema:check -- "${args[@]}"

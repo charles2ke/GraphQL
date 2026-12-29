@@ -1,5 +1,7 @@
 import { GraphQLError } from 'graphql';
 
+import { loadersFor } from './data/loaders.js';
+import { InvalidCursorError, decodeCursor, encodeCursor } from './pagination/cursor.js';
 import { pubsub as defaultPubSub, TOPICS } from './streaming/pubsub.js';
 import { validateFinanceArgs, validatePagination } from './validation/financeArgs.js';
 import { parsePostInput, parseUserInput } from './validation/userPostArgs.js';
@@ -41,6 +43,10 @@ function conflict(message) {
   return new GraphQLError(message, { extensions: { code: 'CONFLICT' } });
 }
 
+function hasConstraint(error, kind) {
+  return error?.constraint === kind;
+}
+
 /** Returns the parsed values or throws one error listing every issue. */
 function valuesOrThrow({ values, issues }) {
   if (issues.length > 0) throw invalidInput(issues);
@@ -51,6 +57,36 @@ function paginationOrThrow(args) {
   const issues = validatePagination(args);
   if (issues.length > 0) throw invalidInput(issues);
   return args;
+}
+
+const MAX_CONNECTION_SIZE = 100;
+
+/**
+ * Builds a Relay-style connection. `list` receives `{ afterId, limit }` and is
+ * asked for one extra record, which tells whether there is a next page.
+ */
+function toConnection(kind, { first, after }, list) {
+  const size = first ?? 20;
+  if (size < 1 || size > MAX_CONNECTION_SIZE) throw invalidInput([`first must be between 1 and ${MAX_CONNECTION_SIZE}`]);
+
+  let afterId;
+  try {
+    if (after !== undefined && after !== null) afterId = decodeCursor(kind, after);
+  } catch (error) {
+    throw invalidInput([error.message]);
+  }
+
+  const records = list({ afterId, limit: size + 1 });
+  const edges = records.slice(0, size).map((node) => ({ cursor: encodeCursor(kind, node.id), node }));
+  return {
+    edges,
+    pageInfo: {
+      hasNextPage: records.length > size,
+      hasPreviousPage: afterId !== undefined,
+      startCursor: edges[0]?.cursor ?? null,
+      endCursor: edges.at(-1)?.cursor ?? null,
+    },
+  };
 }
 
 /** Emails are unique case-insensitively; `exceptId` lets a user keep their own. */
@@ -79,6 +115,7 @@ async function runFinanceResolver(name, args, context, resolve, options = {}) {
     return result;
   } catch (error) {
     if (error instanceof GraphQLError) throw error;
+    if (error instanceof InvalidCursorError) throw invalidInput([error.message]);
     context.logger?.error?.('finance resolver failed', { resolver: name, category: 'internal', error: error?.message ?? String(error) });
     throw new GraphQLError('Finance query failed. Please retry later.', {
       extensions: { code: 'INTERNAL_SERVER_ERROR', category: 'internal' },
@@ -96,6 +133,10 @@ export const resolvers = {
     user: (_parent, { id }, { store }) => store.getUser(id),
     posts: (_parent, args, { store }) => store.listPosts(paginationOrThrow(args)),
     post: (_parent, { id }, { store }) => store.getPost(id),
+    usersConnection: (_parent, { search, ...page }, { store }) =>
+      toConnection('user', page, (range) => store.listUsers({ search, ...range })),
+    postsConnection: (_parent, { search, authorId, ...page }, { store }) =>
+      toConnection('post', page, (range) => store.listPosts({ search, authorId, ...range })),
     portfolioOverview: (_parent, args, context) => runFinanceResolver('portfolioOverview', args, context, () => context.finance.portfolioOverview(args)),
     tradeHistory: (_parent, args, context) => runFinanceResolver('tradeHistory', args, context, () => context.finance.tradeHistory(args)),
     taxEstimate: (_parent, args, context) =>
@@ -107,7 +148,13 @@ export const resolvers = {
       const { name, email } = valuesOrThrow(parseUserInput(args));
       assertEmailAvailable(store, email);
 
-      const user = store.createUser({ name, email });
+      let user;
+      try {
+        user = store.createUser({ name, email });
+      } catch (error) {
+        if (hasConstraint(error, 'unique')) throw conflict('Email is already in use by another user.');
+        throw error;
+      }
       pubsub.publish(TOPICS.USER_CREATED, { userCreated: user });
       return user;
     },
@@ -117,7 +164,14 @@ export const resolvers = {
       if (!store.getUser(id)) throw notFound('User', id);
       if (values.email !== undefined) assertEmailAvailable(store, values.email, id);
 
-      const user = store.updateUser(id, values);
+      let user;
+      try {
+        user = store.updateUser(id, values);
+      } catch (error) {
+        if (hasConstraint(error, 'unique')) throw conflict('Email is already in use by another user.');
+        throw error;
+      }
+      if (!user) throw notFound('User', id);
       pubsub.publish(TOPICS.USER_UPDATED, { userUpdated: user });
       return user;
     },
@@ -131,7 +185,16 @@ export const resolvers = {
         throw conflict(`User with id "${id}" still has ${postCount} post(s); delete them before deleting the user.`);
       }
 
-      const user = store.deleteUser(id);
+      let user;
+      try {
+        user = store.deleteUser(id);
+      } catch (error) {
+        if (hasConstraint(error, 'foreign_key')) {
+          throw conflict(`User with id "${id}" still has posts; delete them before deleting the user.`);
+        }
+        throw error;
+      }
+      if (!user) throw notFound('User', id);
       pubsub.publish(TOPICS.USER_DELETED, { userDeleted: user });
       return user;
     },
@@ -145,7 +208,18 @@ export const resolvers = {
         });
       }
 
-      const post = store.createPost({ title, content, authorId });
+      let post;
+      try {
+        post = store.createPost({ title, content, authorId });
+      } catch (error) {
+        if (hasConstraint(error, 'foreign_key')) {
+          throw new GraphQLError(`User with id "${authorId}" does not exist.`, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw error;
+      }
+      if (!post) {
+        throw new GraphQLError(`User with id "${authorId}" does not exist.`, { extensions: { code: 'BAD_USER_INPUT' } });
+      }
       pubsub.publish(TOPICS.POST_CREATED, { postCreated: postEvent(store, post) });
       return post;
     },
@@ -155,6 +229,7 @@ export const resolvers = {
       if (!store.getPost(id)) throw notFound('Post', id);
 
       const post = store.updatePost(id, values);
+      if (!post) throw notFound('Post', id);
       pubsub.publish(TOPICS.POST_UPDATED, { postUpdated: postEvent(store, post) });
       return post;
     },
@@ -195,11 +270,11 @@ export const resolvers = {
   },
 
   User: {
-    posts: (user, _args, { store }) => store.listPostsByAuthor(user.id),
+    posts: (user, _args, context) => loadersFor(context).postsByAuthor.load(user.id),
   },
 
   Post: {
     // Subscription events carry the author captured when they were published.
-    author: (post, _args, { store }) => post.author ?? store.getUser(post.authorId),
+    author: (post, _args, context) => post.author ?? loadersFor(context).userById.load(post.authorId),
   },
 };

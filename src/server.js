@@ -21,6 +21,7 @@ export function createApolloServer({
   introspection,
   validationRules = [],
   stopOnTerminationSignals,
+  persistedQueries,
 } = {}) {
   const observabilityPlugins = enableObservability ? [createObservabilityPlugin({ logger, metrics })] : [];
 
@@ -29,6 +30,7 @@ export function createApolloServer({
     introspection,
     validationRules,
     stopOnTerminationSignals,
+    persistedQueries,
     plugins: [...observabilityPlugins, ...plugins],
   });
 }

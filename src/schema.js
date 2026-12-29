@@ -1,16 +1,20 @@
 import { makeExecutableSchema } from '@graphql-tools/schema';
 
+import { applyAuthPolicies } from './auth/policy.js';
 import { resolvers } from './resolvers.js';
 
 /** GraphQL schema definition for the demo service. */
 export const typeDefs = /* GraphQL */ `
+  "Requires the caller to hold every listed scope when authentication is enabled."
+  directive @auth(scopes: [String!]!) on FIELD_DEFINITION
+
   "A person who can author posts."
   type User {
     id: ID!
     name: String!
     email: String!
     "Posts written by this user."
-    posts: [Post!]!
+    posts: [Post!]! @auth(scopes: ["posts:read"])
   }
 
   "A piece of content written by a user."
@@ -19,7 +23,36 @@ export const typeDefs = /* GraphQL */ `
     title: String!
     content: String!
     "The user who wrote the post."
-    author: User!
+    author: User! @auth(scopes: ["users:read"])
+  }
+
+  "Position of a page within a cursor-paginated collection."
+  type CursorPageInfo {
+    hasNextPage: Boolean!
+    hasPreviousPage: Boolean!
+    startCursor: String
+    "Pass as after to fetch the next page."
+    endCursor: String
+  }
+
+  type UserEdge {
+    cursor: String!
+    node: User!
+  }
+
+  type UserConnection {
+    edges: [UserEdge!]!
+    pageInfo: CursorPageInfo!
+  }
+
+  type PostEdge {
+    cursor: String!
+    node: Post!
+  }
+
+  type PostConnection {
+    edges: [PostEdge!]!
+    pageInfo: CursorPageInfo!
   }
 
   "A normalized brokerage or tax account from the finance cluster."
@@ -116,13 +149,15 @@ export const typeDefs = /* GraphQL */ `
     message: String!
   }
 
-  "Offset-based pagination metadata for finance collections."
+  "Pagination metadata for finance collections."
   type PageInfo {
     totalCount: Int!
     limit: Int!
     offset: Int!
     hasNextPage: Boolean!
     hasPreviousPage: Boolean!
+    "Pass as after to fetch the next page; null when the page is empty."
+    endCursor: String
   }
 
   "Cross-source portfolio overview composed from OpenTrading and Portfolio-Watcher."
@@ -168,23 +203,38 @@ export const typeDefs = /* GraphQL */ `
     Users, optionally filtered by a case-insensitive search over name and
     email, then paginated with limit/offset. Omitting limit returns every match.
     """
-    users(search: String, limit: Int, offset: Int): [User!]!
+    users(search: String, limit: Int, offset: Int): [User!]! @auth(scopes: ["users:read"])
     "A single user by id, or null when not found."
-    user(id: ID!): User
+    user(id: ID!): User @auth(scopes: ["users:read"])
     """
     Posts, optionally filtered by author and a case-insensitive search over
     title and content, then paginated with limit/offset. Omitting limit
     returns every match.
     """
-    posts(search: String, authorId: ID, limit: Int, offset: Int): [Post!]!
+    posts(search: String, authorId: ID, limit: Int, offset: Int): [Post!]! @auth(scopes: ["posts:read"])
     "A single post by id, or null when not found."
-    post(id: ID!): Post
+    post(id: ID!): Post @auth(scopes: ["posts:read"])
+    """
+    Users in id order with cursor pagination, which stays stable while users
+    are created or deleted. first must be between 1 and 100.
+    """
+    usersConnection(search: String, first: Int = 20, after: String): UserConnection! @auth(scopes: ["users:read"])
+    "Posts in id order with cursor pagination; see usersConnection."
+    postsConnection(search: String, authorId: ID, first: Int = 20, after: String): PostConnection! @auth(scopes: ["posts:read"])
     """
     Unified finance overview with accounts, positions, snapshots, and P/L.
     Date bounds (from/to, inclusive ISO-8601) apply to performance snapshots;
-    limit/offset paginate the returned positions.
+    limit/offset paginate the returned positions. On every finance field, after
+    (pageInfo.endCursor of the previous page) can replace offset.
     """
-    portfolioOverview(accountId: ID, from: String, to: String, limit: Int, offset: Int): PortfolioOverview!
+    portfolioOverview(
+      accountId: ID
+      from: String
+      to: String
+      limit: Int
+      offset: Int
+      after: String
+    ): PortfolioOverview! @auth(scopes: ["finance:read"])
     """
     OpenTrading trades/orders mapped to tax-break tax events.
     Trades and orders can be filtered by account, symbol, side, status, and an
@@ -199,7 +249,8 @@ export const typeDefs = /* GraphQL */ `
       to: String
       limit: Int
       offset: Int
-    ): TradeHistory!
+      after: String
+    ): TradeHistory! @auth(scopes: ["finance:read"])
     """
     Tax estimate derived from normalized trading activity. Totals always cover
     every matching event; limit/offset only paginate the returned events.
@@ -212,50 +263,56 @@ export const typeDefs = /* GraphQL */ `
       to: String
       limit: Int
       offset: Int
-    ): TaxEstimateSummary!
+      after: String
+    ): TaxEstimateSummary! @auth(scopes: ["finance:read"])
   }
 
   """
   Errors use extensions.code: BAD_USER_INPUT (invalid arguments, details in
-  extensions.details), NOT_FOUND (unknown id), or CONFLICT (duplicate email, or
-  deleting a user who still has posts).
+  extensions.details), NOT_FOUND (unknown id), CONFLICT (duplicate email, or
+  deleting a user who still has posts), UNAUTHENTICATED (no credentials), or
+  FORBIDDEN (missing scope).
   """
   type Mutation {
     "Creates a user. The name must be non-blank and the email valid and unique (case-insensitive)."
-    createUser(name: String!, email: String!): User!
+    createUser(name: String!, email: String!): User! @auth(scopes: ["users:write"])
     "Updates the provided fields of a user; omitted fields are unchanged and at least one is required."
-    updateUser(id: ID!, name: String, email: String): User!
+    updateUser(id: ID!, name: String, email: String): User! @auth(scopes: ["users:write"])
     "Deletes a user that has no posts and returns the deleted user."
-    deleteUser(id: ID!): User!
+    deleteUser(id: ID!): User! @auth(scopes: ["users:write"])
     "Creates a post for an existing author. Title and content must be non-blank."
-    createPost(title: String!, content: String!, authorId: ID!): Post!
+    createPost(title: String!, content: String!, authorId: ID!): Post! @auth(scopes: ["posts:write"])
     "Updates the provided fields of a post; omitted fields are unchanged and at least one is required."
-    updatePost(id: ID!, title: String, content: String): Post!
+    updatePost(id: ID!, title: String, content: String): Post! @auth(scopes: ["posts:write"])
     "Deletes a post and returns the deleted post."
-    deletePost(id: ID!): Post!
+    deletePost(id: ID!): Post! @auth(scopes: ["posts:write"])
   }
 
   "Streaming operations delivered over Server-Sent Events at /graphql/stream."
   type Subscription {
     "Emitted whenever a user is created."
-    userCreated: User!
+    userCreated: User! @auth(scopes: ["users:read"])
     "Emitted whenever a user is updated."
-    userUpdated: User!
+    userUpdated: User! @auth(scopes: ["users:read"])
     "Emitted whenever a user is deleted, carrying the deleted user."
-    userDeleted: User!
+    userDeleted: User! @auth(scopes: ["users:read"])
     "Emitted whenever a post is created, optionally filtered by author."
-    postCreated(authorId: ID): Post!
+    postCreated(authorId: ID): Post! @auth(scopes: ["posts:read"])
     "Emitted whenever a post is updated, optionally filtered by author."
-    postUpdated(authorId: ID): Post!
+    postUpdated(authorId: ID): Post! @auth(scopes: ["posts:read"])
     "Emitted whenever a post is deleted, carrying the deleted post, optionally filtered by author."
-    postDeleted(authorId: ID): Post!
+    postDeleted(authorId: ID): Post! @auth(scopes: ["posts:read"])
   }
 `;
 
 /**
  * Builds the executable schema. Apollo Server and the SSE streaming endpoint
  * share the same instance so subscriptions and queries stay in sync.
+ *
+ * With `authRequired`, the `@auth` policies are enforced against the
+ * `principal` on the GraphQL context; without it they are only documentation.
  */
-export function createSchema() {
-  return makeExecutableSchema({ typeDefs, resolvers });
+export function createSchema({ authRequired = false } = {}) {
+  const schema = makeExecutableSchema({ typeDefs, resolvers });
+  return authRequired ? applyAuthPolicies(schema) : schema;
 }

@@ -195,6 +195,23 @@ describe('export datasets', () => {
 });
 
 describe('export router', () => {
+  it('follows cursors and answers 400 for unusable ones', async () => {
+    const router = createExportRouter({ store: createStore(), finance: createFinanceService() });
+    for (const [path, extra] of [['/portfolio', {}], ['/trades', {}], ['/tax-estimate', { taxYear: '2024' }]]) {
+      const bad = await callRouter(router, { path, query: { ...extra, after: 'nonsense' } });
+      assert.equal(bad.status, 400, path);
+      assert.match(bad.body.error, /cursor/);
+      const combined = await callRouter(router, { path, query: { ...extra, after: 'nonsense', offset: '1' } });
+      assert.match(combined.body.error, /cannot be combined/);
+    }
+
+    const finance = createFinanceService();
+    const { pageInfo } = await finance.tradeHistory({ limit: 1 });
+    const next = await loadDataset('trades', { limit: '1', after: pageInfo.endCursor }, { finance });
+    const expected = await finance.tradeHistory({ limit: 1, offset: 1 });
+    assert.deepEqual(next.sheets[0].rows, expected.trades);
+  });
+
   let router;
 
   beforeEach(() => {

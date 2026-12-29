@@ -13,6 +13,7 @@ import {
   withinRange,
 } from '../src/domain/finance.js';
 import { loadFinanceConfig } from '../src/config/finance.js';
+import { encodeCursor } from '../src/pagination/cursor.js';
 import { createFinanceService } from '../src/services/financeService.js';
 
 describe('finance domain normalization', () => {
@@ -166,7 +167,7 @@ describe('finance filtering and pagination', () => {
   it('paginates with clamped limits and reports page metadata', () => {
     const first = paginate(trades, { limit: 2, offset: 0 });
     assert.deepEqual(first.items.map((trade) => trade.id), ['t-1', 't-2']);
-    assert.deepEqual(first.pageInfo, { totalCount: 3, limit: 2, offset: 0, hasNextPage: true, hasPreviousPage: false });
+    assert.deepEqual(first.pageInfo, { totalCount: 3, limit: 2, offset: 0, hasNextPage: true, hasPreviousPage: false, endCursor: encodeCursor('item', 't-2') });
 
     const second = paginate(trades, { limit: 2, offset: 2 });
     assert.deepEqual(second.items.map((trade) => trade.id), ['t-3']);
@@ -179,6 +180,10 @@ describe('finance filtering and pagination', () => {
 
     const defaulted = paginate(trades, {}, { defaultLimit: 1, maxLimit: 10 });
     assert.equal(defaulted.items.length, 1);
+
+    const explicitNull = paginate(trades, { limit: 2, offset: null, after: null });
+    assert.deepEqual(explicitNull.items.map((trade) => trade.id), ['t-1', 't-2']);
+    assert.equal(explicitNull.pageInfo.offset, 0);
   });
 });
 

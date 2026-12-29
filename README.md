@@ -11,8 +11,8 @@ Make any microservice have a GraphQL implementation.
 
 This repository contains a minimal, working backend service that exposes a GraphQL
 API for a small `User` / `Post` domain, plus an optional finance surface that
-aggregates three upstream domains. It uses in-memory storage and mock connectors,
-so it runs from a clean checkout without any database or other external
+aggregates three upstream domains. By default it uses in-memory storage and mock
+connectors, so it runs from a clean checkout without any database or other external
 dependency.
 
 ## Quick start
@@ -38,10 +38,14 @@ Apollo Sandbox, or jump to [Example queries](#example-queries).
 - [Continuous integration](#continuous-integration)
 - [API](#api)
 - [Streaming](#streaming)
+- [Authentication and authorization](#authentication-and-authorization)
 - [CORS](#cors)
 - [Hardening](#hardening)
 - [Excel export](#excel-export)
 - [Finance cluster integration](#finance-cluster-integration)
+- [Persistence](#persistence)
+- [Federation](#federation)
+- [Schema checks](#schema-checks)
 - [Notes](#notes)
 - [Security and license](#security-and-license)
 
@@ -61,16 +65,21 @@ src/
   server.js        # Apollo Server factory (reused by the tests)
   schema.js        # GraphQL type definitions and executable schema factory
   resolvers.js     # Query / Mutation / Subscription / field resolvers
+  federation.js    # Optional Apollo Federation 2 subgraph variant of the schema
+  auth/            # API keys, @auth policy enforcement, and request guards (401, rate limit)
   cache/index.js   # Pluggable TTL cache (memory, file, shared provider)
-  config/          # Environment-driven server, finance, and CORS configuration
+  config/          # Environment-driven server, security, store, finance, and CORS configuration
   connectors/      # OpenTrading, Portfolio-Watcher, tax-break adapters + HTTP client
-  data/store.js    # In-memory data store with seed data
+  data/            # In-memory store (default), SQLite store with migrations, DataLoader batching
   domain/finance.js # Canonical finance models and normalization helpers
   export/          # Excel (.xlsx) writer, dataset registry, and /export routes
   observability/   # Structured logging, metrics, request IDs, error classification, Apollo plugin
+  pagination/cursor.js # Opaque pagination cursors
   services/financeService.js # Finance aggregation, caching, and error handling
   streaming/       # In-process pub/sub and the SSE streaming endpoint
-  validation/      # User/post and finance argument validation, query depth limit
+  validation/      # User/post and finance argument validation; depth, complexity, alias, and persisted-operation checks
+scripts/schema-check.js # Schema snapshot and breaking-change check
+schema.graphql     # Committed schema snapshot (npm run schema:update)
 test/
   graphql.test.js      # API tests executed against the schema
   finance.test.js      # Finance service, filtering, and pagination tests
@@ -79,6 +88,9 @@ test/
   export.test.js       # Excel export writer, dataset, and route tests
   observability.test.js # Logging, metrics, and error classification tests
   resilience.test.js   # Timeout, retry, and partial-failure tests
+  data-access.test.js  # DataLoader, cursor pagination, SQLite store, and federation tests
+  schema-check.test.js # Snapshot and breaking-change detection
+  security.test.js     # Auth, operation limits, rate limiting, and persisted operations
   server.test.js       # Depth limit, introspection, request IDs, and graceful shutdown
   streaming.test.js    # Pub/sub and Server-Sent Events streaming tests
   website-examples.test.js # Runs every playground example against the real schema
@@ -91,6 +103,7 @@ website/
   vite.config.js   # Vite config (GitHub Pages base path, /graphql dev proxy, browser build of src/)
 .github/workflows/
   ci.yml           # Backend tests plus website lint/test/build on push and PRs
+  schema-check.yml # Schema snapshot and breaking changes on PRs
   deploy-pages.yml # Builds website/ and publishes it to GitHub Pages
 ```
 
@@ -173,6 +186,9 @@ The playground offers:
   matching mutation (for example **Create user**) to see events arrive. With
   `VITE_GRAPHQL_URL`, subscriptions stream over `/graphql/stream` (Server-Sent
   Events).
+- With `VITE_GRAPHQL_URL`, an **Authorization header** field (the `Bearer`
+  scheme followed by an API key) for servers that require authentication. It is
+  sent with queries, mutations and subscriptions and is not stored.
 - <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Enter</kbd> to run, plus the status and
   duration of every response, and the `X-Request-Id` for correlating with server
   logs when a server is used.
@@ -209,6 +225,9 @@ every pull request, and on demand from the Actions tab. It has two jobs:
   and `GITHUB_PAGES=true npm run build` inside `website/`, matching what the
   Pages deployment builds.
 
+The [`Schema check`](.github/workflows/schema-check.yml) workflow also runs on
+pull requests; see [Schema checks](#schema-checks).
+
 Runs are grouped per branch and superseded runs are cancelled automatically.
 
 ## API
@@ -219,9 +238,11 @@ Runs are grouped per branch and superseded runs are cancelled automatically.
 | Query | `user(id: ID!)` | Fetch a single user, `null` when unknown |
 | Query | `posts(search, authorId, limit, offset)` | List posts, optionally by author and searched by title/content, paged |
 | Query | `post(id: ID!)` | Fetch a single post, `null` when unknown |
-| Query | `portfolioOverview(accountId, from, to, limit, offset)` | Fetch finance accounts, positions, snapshots, and P/L |
-| Query | `tradeHistory(accountId, symbol, side, status, from, to, limit, offset)` | Fetch trades/orders enriched with tax events |
-| Query | `taxEstimate(taxYear, accountId, symbol, from, to, limit, offset)` | Estimate tax from tax-relevant trading activity |
+| Query | `usersConnection(search, first, after)` | Users with cursor pagination |
+| Query | `postsConnection(search, authorId, first, after)` | Posts with cursor pagination |
+| Query | `portfolioOverview(accountId, from, to, limit, offset, after)` | Fetch finance accounts, positions, snapshots, and P/L |
+| Query | `tradeHistory(accountId, symbol, side, status, from, to, limit, offset, after)` | Fetch trades/orders enriched with tax events |
+| Query | `taxEstimate(taxYear, accountId, symbol, from, to, limit, offset, after)` | Estimate tax from tax-relevant trading activity |
 | Mutation | `createUser(name, email)` | Create a user |
 | Mutation | `updateUser(id, name, email)` | Change a user's name and/or email |
 | Mutation | `deleteUser(id)` | Delete a user who has no posts; returns the deleted user |
@@ -236,7 +257,16 @@ The finance operations are documented in detail under
 delivered over SSE, see [Streaming](#streaming).
 
 `users` and `posts` return every match when `limit` is omitted; `limit` and
-`offset` must be non-negative integers. Mutation input is validated and every
+`offset` must be non-negative integers. Prefer `usersConnection` and
+`postsConnection` for paging: pass `pageInfo.endCursor` as `after` to get the next
+page. Unlike offsets, cursors neither skip nor repeat records when others are
+created or deleted in between. `first` defaults to `20` and must be 1–100.
+
+```graphql
+query { postsConnection(first: 1) { edges { node { id title } } pageInfo { hasNextPage endCursor } } }
+```
+
+Mutation input is validated and every
 problem is reported at once:
 
 - Names, emails, and titles are trimmed and must not be blank; post content
@@ -254,6 +284,12 @@ Errors carry a stable `extensions.code`:
 | `BAD_USER_INPUT` | Invalid arguments; `extensions.details` lists every issue. Also returned for an unknown `authorId` in `createPost` |
 | `NOT_FOUND` | `update*` / `delete*` with an unknown `id` |
 | `CONFLICT` | Email already used by another user, or deleting a user who still has posts (delete the posts first) |
+| `UNAUTHENTICATED` | Credentials are missing, or invalid (HTTP `401`) |
+| `FORBIDDEN` | The caller lacks a scope the field requires |
+| `QUERY_TOO_COMPLEX` / `TOO_MANY_ALIASES` | The operation exceeds a limit (HTTP `400`), see [Hardening](#hardening) |
+| `OPERATION_NOT_ALLOWED` | The operation is not in the persisted operations allow-list (HTTP `400`) |
+| `PERSISTED_QUERY_NOT_FOUND` | Unknown persisted query hash; send the full query |
+| `RATE_LIMITED` | Too many requests (HTTP `429` with `Retry-After`) |
 
 ### Example queries
 
@@ -418,6 +454,49 @@ published by their own instance; swap that module for a Redis/NATS-backed
 implementation with the same `publish`/`subscribe` contract to run more than
 one replica.
 
+## Authentication and authorization
+
+Authentication is **required when `NODE_ENV=production`** and off otherwise, so a
+clean checkout keeps working without credentials. `AUTH_MODE=required` or
+`AUTH_MODE=off` overrides the default.
+
+Clients send an API key in the `Authorization` header, using the `Bearer` scheme. The
+server is configured with the SHA-256 digests of the keys, never the keys:
+
+```bash
+KEY=$(openssl rand -hex 32)      # hand this to the client
+DIGEST=$(printf %s "$KEY" | sha256sum | cut -d' ' -f1)
+export AUTH_API_KEYS='[{"id":"reporting","sha256":"'$DIGEST'","scopes":["finance:read"]}]'
+NODE_ENV=production npm start
+```
+
+Always use long random keys: the digest is unsalted, so a guessable key could be
+recovered from it. Each field declares its scopes in the schema with `@auth`:
+
+| Scope | Grants |
+| --- | --- |
+| `users:read` | `users`, `user`, `usersConnection`, `Post.author`, user subscriptions |
+| `posts:read` | `posts`, `post`, `postsConnection`, `User.posts`, post subscriptions |
+| `users:write` / `posts:write` | The user / post mutations |
+| `finance:read` | All finance queries and finance exports |
+| `schema:read` | The subgraph SDL (`_service`), only in [federation](#federation) mode |
+| `*` | Everything |
+
+- Access is denied by default: a query, mutation, or subscription field without
+  an `@auth` policy is refused when authentication is required.
+- `/export/users` and `/export/posts` combine both domains, so they need
+  `users:read` and `posts:read`.
+- `/health`, `/ready`, and `/metrics` stay public; restrict them at the network
+  level if needed.
+- Subscriptions are authorized when they are opened. Revoking a key (which needs a
+  restart) ends them because the restart closes the stream.
+- Browsers' `EventSource` cannot send an `Authorization` header; use `fetch` to
+  read `/graphql/stream` with credentials.
+
+To use another identity system (e.g. JWTs), pass `authenticate` to `createApp`. It
+receives the Express request and returns `{ id, scopes }`, returns `null` without
+credentials, and throws when they are invalid.
+
 ## CORS
 
 `/graphql`, `/graphql/stream`, and `/export` are served behind an **explicit
@@ -453,6 +532,29 @@ server-to-server calls) are unaffected. Allowed origins can also read the
   runs, on both `/graphql` and `/graphql/stream` (HTTP `400`). Fragments are
   expanded when measuring depth; introspection fields (`__schema`, `__type`)
   are not counted, so Apollo Sandbox keeps working.
+- **Complexity limit** — operations whose estimated cost exceeds
+  `GRAPHQL_MAX_COMPLEXITY` (default `2000`) are rejected before any resolver runs.
+  Each object costs 1, finance queries cost 10 extra, and lists multiply the cost
+  of their items by `limit`/`first`, or by 25 when no size is given. A finance
+  or connection page size applies only to the lists it pages (for example
+  `positions`, not `accounts`). This is an
+  estimate: `users` and `posts` without `limit` still return every match, however
+  many there are.
+- **Alias and batch limits** — at most `GRAPHQL_MAX_ALIASES` (default `15`) aliases
+  per operation. Batched (array) requests are not supported.
+- **Rate limiting** — `RATE_LIMIT_PER_MINUTE` (default `600`, `0` disables it)
+  requests per API key, or per IP address for anonymous callers, shared by
+  `/graphql`, `/graphql/stream`, and `/export`. Counters are kept per process. Set
+  `TRUST_PROXY_HOPS` to the number of reverse proxies in front of the service;
+  otherwise all anonymous clients behind a proxy share one budget. When
+  authentication is required, failed logins also have a budget of the same size
+  per IP address; once it is used up, every request from that address is refused
+  before authentication until the window resets.
+- **Persisted operations** — `/graphql` supports Apollo's automatic persisted
+  queries. To accept only known operations, point `PERSISTED_OPERATIONS_FILE` to an
+  [Apollo manifest](https://www.apollographql.com/docs/graphos/platform/security/persisted-queries)
+  (`apollo-persisted-query-manifest`, version 1, with SHA-256 ids). Clients can then
+  send the exact text or only its hash, on both endpoints.
 - **Introspection** — disabled on both endpoints when `NODE_ENV=production`.
   Apollo Server also omits stack traces from error responses in that mode.
 - **Request IDs** — every response carries an `X-Request-Id` header. A
@@ -490,8 +592,8 @@ curl -O -J http://localhost:4000/export/trades.xlsx     # download a workbook
 | `tax-estimate` | `/export/tax-estimate.xlsx?taxYear=2024` | Summary, Tax Events |
 
 Finance exports accept the same query parameters as their GraphQL counterparts
-(`accountId`, `symbol`, `side`, `status`, `from`, `to`, `limit`, `offset`, and
-`taxYear`, which is required for `tax-estimate`):
+(`accountId`, `symbol`, `side`, `status`, `from`, `to`, `limit`, `offset`,
+`after`, and `taxYear`, which is required for `tax-estimate`):
 
 ```bash
 curl -O -J 'http://localhost:4000/export/trades.xlsx?accountId=acct-1&symbol=AAPL&limit=50'
@@ -519,7 +621,8 @@ without changing the GraphQL schema.
 The running server loads connector settings from the environment via
 `src/config/finance.js`. The table also lists the variables read by
 `src/config/server.js` (`PORT`, `GRAPHQL_MAX_DEPTH`, `SHUTDOWN_TIMEOUT_MS`,
-`NODE_ENV`), the logger (`LOG_LEVEL`), and `src/config/cors.js`
+`NODE_ENV`), `src/config/security.js` (`AUTH_*`, limits, federation),
+`src/config/store.js` (`DATA_STORE`, `SQLITE_*`), the logger (`LOG_LEVEL`), and `src/config/cors.js`
 (`CORS_ALLOWED_ORIGINS`) for a single view of the service configuration:
 
 | Variable | Description | Default |
@@ -543,7 +646,18 @@ The running server loads connector settings from the environment via
 | `CORS_ALLOWED_ORIGINS` | Comma-separated list of origins allowed to read `/graphql`, `/graphql/stream`, and `/export` cross-origin | empty (all cross-origin reads denied) |
 | `GRAPHQL_MAX_DEPTH` | Maximum field nesting depth accepted on `/graphql` and `/graphql/stream` | `10` |
 | `SHUTDOWN_TIMEOUT_MS` | How long in-flight requests may run after `SIGTERM`/`SIGINT` before their sockets are closed | `10000` |
-| `NODE_ENV` | `production` disables schema introspection (and Apollo's error stack traces) | unset |
+| `NODE_ENV` | `production` requires authentication and disables schema introspection (and Apollo's error stack traces) | unset |
+| `AUTH_MODE` | `required` or `off` | `required` in production, otherwise `off` |
+| `AUTH_API_KEYS` | JSON array of `{ id, sha256, scopes }` | empty |
+| `GRAPHQL_MAX_COMPLEXITY` | Maximum estimated cost of an operation | `2000` |
+| `GRAPHQL_MAX_ALIASES` | Maximum number of aliases in an operation | `15` |
+| `RATE_LIMIT_PER_MINUTE` | Requests per minute and caller; `0` disables the limit | `600` |
+| `TRUST_PROXY_HOPS` | Number of trusted reverse proxies in front of the service | `0` |
+| `PERSISTED_OPERATIONS_FILE` | Persisted operations allow-list | empty (any operation) |
+| `GRAPHQL_FEDERATION` | `true` serves a federation subgraph | `false` |
+| `DATA_STORE` | `memory` or `sqlite` | `memory` |
+| `SQLITE_FILE` | Database file used when `DATA_STORE=sqlite` | `.data/graphql.sqlite` |
+| `SQLITE_SEED` | `true` adds the demo users and posts to a new database | `false` |
 
 Each connector endpoint that is **not** a `mock://` URL is served by the
 production HTTP client in `src/connectors/httpClient.js`, which adds bearer
@@ -618,7 +732,7 @@ query TaxEstimate {
 
 ### Filtering and pagination
 
-Finance queries accept optional filters and offset pagination:
+Finance queries accept optional filters and offset or cursor pagination:
 
 - `portfolioOverview(accountId, from, to, limit, offset)` — `from`/`to` bound
   performance snapshots (inclusive ISO-8601); `limit`/`offset` page positions.
@@ -630,7 +744,14 @@ Finance queries accept optional filters and offset pagination:
   returned `events`.
 
 Every finance payload includes `pageInfo { totalCount limit offset hasNextPage
-hasPreviousPage }`. Requested limits are clamped to `FINANCE_MAX_PAGE_SIZE`.
+hasPreviousPage endCursor }`. Pass `endCursor` as `after` (instead of `offset`) to
+fetch the next page; in `tradeHistory` it follows the trades. The upstreams expose
+no stable cursors, so the position is looked up in the freshly fetched results: if
+that item is gone, the query fails with `BAD_USER_INPUT` and paging must restart.
+It fails the same way if the item's id also appears further apart in the results;
+use `offset` then. If the upstream read itself failed, the page is empty and
+`errors` describes the failure, so the same cursor can be retried.
+Requested limits are clamped to `FINANCE_MAX_PAGE_SIZE`.
 Invalid date ranges (`from > to`) and malformed date/pagination inputs are
 rejected with `BAD_USER_INPUT` and `extensions.category = "validation"`.
 
@@ -691,12 +812,48 @@ Follow-up production tasks:
 - Move from offset pagination to cursor pagination if upstream APIs expose
   stable cursors.
 
+## Persistence
+
+Users and posts live in memory by default and reset to the seed data (two users and
+two posts) on every restart. Set `DATA_STORE=sqlite` to keep them in a file:
+
+```bash
+DATA_STORE=sqlite SQLITE_SEED=true npm start   # .data/graphql.sqlite
+```
+
+This uses Node's built-in `node:sqlite` and therefore needs **Node.js 22.13+** (the
+rest of the service runs on 20+). Pending migrations from `src/data/sqliteStore.js`
+are applied at startup.
+
+Other databases can implement the same methods as `src/data/store.js`. That contract
+is synchronous, which keeps check-then-write mutations free of races; an adapter for
+a networked database such as PostgreSQL would first need an asynchronous contract
+with transactions, and is not included.
+
+## Federation
+
+`GRAPHQL_FEDERATION=true` serves the same API as an Apollo Federation 2 subgraph.
+`User` and `Post` are entities with `@key(fields: "id")`, so other subgraphs can
+reference and extend them; the finance fields join the supergraph as root fields.
+With authentication required, the router's key needs `schema:read` to fetch the SDL,
+and `users:read` plus `posts:read` to resolve entities. `@auth` is enforced by this
+service, so the router must forward credentials or use its own key.
+
+## Schema checks
+
+`schema.graphql` is the committed snapshot of the public schema. After changing the
+schema, run `npm run schema:update` and commit the result. On pull requests, the
+Schema check workflow fails when the snapshot is stale or when the schema has
+breaking changes compared with the base branch. Add the `breaking-schema-change`
+label to the pull request to allow them.
+
+The check compares schemas only: it knows nothing about which fields clients use, and
+it does not see changes to `@auth` scopes.
+
 ## Notes
 
-Data lives in memory only, so every restart resets the service to its seed data
-(two users and two posts). Swapping `src/data/store.js` for a database-backed
-implementation is enough to persist data — the resolvers receive the store through
-the GraphQL context.
+The resolvers receive the store through the GraphQL context, so tests and other
+deployments can pass their own to `createApp`.
 
 ## Security and license
 

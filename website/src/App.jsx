@@ -182,6 +182,8 @@ function ExplorerPage() {
   const [output, setOutput] = useState(IDLE_OUTPUT)
   const [status, setStatus] = useState(IDLE_STATUS)
   const [requestId, setRequestId] = useState(null)
+  // Sent to a configured server only; kept in memory, never stored.
+  const [authorization, setAuthorization] = useState('')
   // Live events panel of the latest subscription: { tone, label, output, requestId }, or null when closed.
   const [live, setLive] = useState(null)
   // Abort controllers of the in-flight query/mutation and of the open subscription.
@@ -223,7 +225,7 @@ function ExplorerPage() {
     setStatus({ tone: 'running', label: 'Running…' })
     setOutput('Sending request…')
     try {
-      const result = await api.executeOperation({ query, variables, signal: controller.signal })
+      const result = await api.executeOperation({ query, variables, authorization, signal: controller.signal })
       if (!isCurrent()) return
       const failed = !result.ok || Boolean(result.body?.errors?.length)
       setRequestId(result.requestId)
@@ -255,6 +257,7 @@ function ExplorerPage() {
       const result = await api.streamOperation({
         query,
         variables,
+        authorization,
         signal: controller.signal,
         onOpen(meta) {
           update({ label: 'Listening', output: LISTENING_OUTPUT, requestId: meta.requestId })
@@ -356,6 +359,22 @@ function ExplorerPage() {
               placeholder='{ "id": "1" }'
               spellCheck="false"
             />
+            {serverUrl && (
+              <>
+                <div className="panel-header variables-header"><label htmlFor="explorer-authorization">Authorization header</label></div>
+                <input
+                  id="explorer-authorization"
+                  className="authorization-input"
+                  type="password"
+                  value={authorization}
+                  onChange={(event) => setAuthorization(event.target.value)}
+                  onKeyDown={runOnShortcut}
+                  placeholder="Bearer &lt;API key&gt;"
+                  autoComplete="off"
+                  spellCheck="false"
+                />
+              </>
+            )}
           </div>
           <div className="panel result-panel">
             <div className="panel-header">
