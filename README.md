@@ -186,6 +186,9 @@ The playground offers:
   matching mutation (for example **Create user**) to see events arrive. With
   `VITE_GRAPHQL_URL`, subscriptions stream over `/graphql/stream` (Server-Sent
   Events).
+- With `VITE_GRAPHQL_URL`, an **Authorization header** field (the `Bearer`
+  scheme followed by an API key) for servers that require authentication. It is
+  sent with queries, mutations and subscriptions and is not stored.
 - <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Enter</kbd> to run, plus the status and
   duration of every response, and the `X-Request-Id` for correlating with server
   logs when a server is used.
@@ -532,7 +535,9 @@ server-to-server calls) are unaffected. Allowed origins can also read the
 - **Complexity limit** — operations whose estimated cost exceeds
   `GRAPHQL_MAX_COMPLEXITY` (default `2000`) are rejected before any resolver runs.
   Each object costs 1, finance queries cost 10 extra, and lists multiply the cost
-  of their items by `limit`/`first`, or by 25 when no size is given. This is an
+  of their items by `limit`/`first`, or by 25 when no size is given. A finance
+  or connection page size applies only to the lists it pages (for example
+  `positions`, not `accounts`). This is an
   estimate: `users` and `posts` without `limit` still return every match, however
   many there are.
 - **Alias and batch limits** — at most `GRAPHQL_MAX_ALIASES` (default `15`) aliases
@@ -541,7 +546,10 @@ server-to-server calls) are unaffected. Allowed origins can also read the
   requests per API key, or per IP address for anonymous callers, shared by
   `/graphql`, `/graphql/stream`, and `/export`. Counters are kept per process. Set
   `TRUST_PROXY_HOPS` to the number of reverse proxies in front of the service;
-  otherwise all anonymous clients behind a proxy share one budget.
+  otherwise all anonymous clients behind a proxy share one budget. When
+  authentication is required, failed logins also have a budget of the same size
+  per IP address; once it is used up, every request from that address is refused
+  before authentication until the window resets.
 - **Persisted operations** — `/graphql` supports Apollo's automatic persisted
   queries. To accept only known operations, point `PERSISTED_OPERATIONS_FILE` to an
   [Apollo manifest](https://www.apollographql.com/docs/graphos/platform/security/persisted-queries)
@@ -584,8 +592,8 @@ curl -O -J http://localhost:4000/export/trades.xlsx     # download a workbook
 | `tax-estimate` | `/export/tax-estimate.xlsx?taxYear=2024` | Summary, Tax Events |
 
 Finance exports accept the same query parameters as their GraphQL counterparts
-(`accountId`, `symbol`, `side`, `status`, `from`, `to`, `limit`, `offset`, and
-`taxYear`, which is required for `tax-estimate`):
+(`accountId`, `symbol`, `side`, `status`, `from`, `to`, `limit`, `offset`,
+`after`, and `taxYear`, which is required for `tax-estimate`):
 
 ```bash
 curl -O -J 'http://localhost:4000/export/trades.xlsx?accountId=acct-1&symbol=AAPL&limit=50'
@@ -740,6 +748,9 @@ hasPreviousPage endCursor }`. Pass `endCursor` as `after` (instead of `offset`) 
 fetch the next page; in `tradeHistory` it follows the trades. The upstreams expose
 no stable cursors, so the position is looked up in the freshly fetched results: if
 that item is gone, the query fails with `BAD_USER_INPUT` and paging must restart.
+It fails the same way if the item's id also appears further apart in the results;
+use `offset` then. If the upstream read itself failed, the page is empty and
+`errors` describes the failure, so the same cursor can be retried.
 Requested limits are clamped to `FINANCE_MAX_PAGE_SIZE`.
 Invalid date ranges (`from > to`) and malformed date/pagination inputs are
 rejected with `BAD_USER_INPUT` and `extensions.category = "validation"`.

@@ -89,6 +89,20 @@ describe('executeOperation', () => {
     assert.deepEqual(result, { status: 200, ok: true, requestId: 'req-1', durationMs: 42, body: { data: { users: [] } } })
   })
 
+  it('forwards an Authorization header over HTTP and SSE only when one is given', async () => {
+    const sent = []
+    const fetchImpl = async (_url, init) => {
+      sent.push(init.headers.Authorization)
+      return new Response('{}', { status: 200 })
+    }
+    const request = { url: '/graphql', query: '{ users { id } }', fetchImpl }
+    await executeOperation({ ...request, authorization: ' scheme value ' })
+    await streamOperation({ ...request, authorization: 'scheme value' })
+    await executeOperation({ ...request, authorization: '  ' })
+    await streamOperation(request)
+    assert.deepEqual(sent, ['scheme value', 'scheme value', undefined, undefined])
+  })
+
   it('returns non-JSON bodies as text', async () => {
     const result = await executeOperation({
       url: '/graphql',

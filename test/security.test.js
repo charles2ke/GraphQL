@@ -238,6 +238,42 @@ describe('operation limits', () => {
       assert.equal((await fetch(`${baseUrl}/health`)).status, 200);
     });
   });
+
+  it('stops verifying credentials once an address used up its failed logins', async () => {
+    const attempted = [];
+    const authenticate = async (req) => {
+      attempted.push(req.headers.authorization);
+      if (req.headers.authorization !== 'right') throw new Error('invalid');
+      return { id: 'admin', scopes: ['*'] };
+    };
+    await withApp({ ...PRODUCTION, RATE_LIMIT_PER_MINUTE: '3' }, async ({ post }) => {
+      const attempt = (authorization) => post('{ __typename }', { authorization });
+      // Successful logins do not use up the attempt budget.
+      assert.equal((await attempt('right')).status, 200);
+      for (const guess of ['a', 'b', 'c']) assert.equal((await attempt(guess)).status, 401);
+      const blocked = await attempt('right');
+      assert.equal(blocked.status, 429);
+      assert.ok(blocked.headers.get('retry-after'));
+      assert.deepEqual(attempted, ['right', 'a', 'b', 'c']);
+    }, { authenticate });
+  });
+});
+
+describe('complexity estimate', () => {
+  const schema = createSchema();
+  const cost = (source, variables) => measureOperation({ schema, document: parse(source), variables }).cost;
+
+  it('applies defaults of variables named like Object.prototype members', () => {
+    for (const name of ['constructor', 'toString']) {
+      const source = `query ($${name}: Int = 5000) { users(limit: $${name}) { id } }`;
+      assert.equal(cost(source), 5001, name);
+      assert.equal(cost(source, {}), 5001, name);
+    }
+  });
+
+  it('applies a page size only to the lists it pages', () => {
+    assert.equal(cost('{ portfolioOverview(limit: 0) { accounts { id } positions { id } performance { id } } }'), 11 + 26 + 1 + 26);
+  });
 });
 
 describe('persisted operations', () => {

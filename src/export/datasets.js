@@ -50,6 +50,7 @@ function readParams(params = {}, { datasetName = 'export', validate = false, req
     to: optionalString('to'),
     limit: optionalInt('limit'),
     offset: optionalInt('offset'),
+    after: optionalString('after'),
     taxYear: optionalInt('taxYear'),
   };
 

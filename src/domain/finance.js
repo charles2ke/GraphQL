@@ -160,27 +160,40 @@ export function filterSnapshots(snapshots, { from, to } = {}) {
 }
 
 /**
- * Index of the record following the one named by `after`. The last match is
- * used so duplicate upstream ids cannot make a client loop on one page.
+ * Index of the record following the one named by `after`, or null when it
+ * cannot be located because `incomplete` says the records could not be read.
+ * Ids are compared as strings, like they are encoded. Adjacent duplicates are
+ * passed together so they cannot make a client loop on one page; an id that
+ * repeats further apart is rejected rather than skipping the records between.
  */
-function offsetAfter(records, after, cursorKind) {
+function offsetAfter(records, after, cursorKind, incomplete) {
   const id = decodeCursor(cursorKind, after);
-  const index = records.findLastIndex((record) => record.id === id);
-  if (index === -1) throw new InvalidCursorError('after refers to an item that is no longer in the results; restart from the first page');
-  return index + 1;
+  const matches = (record) => String(record.id) === id;
+  const first = records.findIndex(matches);
+  if (first === -1) {
+    if (incomplete) return null;
+    throw new InvalidCursorError('after refers to an item that is no longer in the results; restart from the first page');
+  }
+  const last = records.findLastIndex(matches);
+  if (!records.slice(first, last + 1).every(matches)) {
+    throw new InvalidCursorError('after matches several separate items; page with offset instead');
+  }
+  return last + 1;
 }
 
 /**
  * Offset/limit pagination that always reports the total so clients can build
  * page controls without a second round trip. `after` (an endCursor) replaces the offset with the position of that record.
+ * Set `incomplete` when an upstream read failed: a cursor that is then missing
+ * yields an empty page, so the upstream errors reach the client.
  */
-export function paginate(records, { limit, offset, after } = {}, { defaultLimit = 25, maxLimit = 100, cursorKind = 'item' } = {}) {
+export function paginate(records, { limit, offset, after } = {}, { defaultLimit = 25, maxLimit = 100, cursorKind = 'item', incomplete = false } = {}) {
   const totalCount = records.length;
-  const start = after === undefined || after === null ? offset : offsetAfter(records, after, cursorKind);
+  const start = after === undefined || after === null ? offset : offsetAfter(records, after, cursorKind, incomplete);
   const safeOffset = Number.isFinite(Number(start)) ? Math.max(0, Math.trunc(Number(start))) : 0;
   const requested = limit === undefined || limit === null ? defaultLimit : Number(limit);
   const safeLimit = Math.min(Math.max(0, Number.isFinite(requested) ? Math.trunc(requested) : defaultLimit), maxLimit);
-  const items = records.slice(safeOffset, safeOffset + safeLimit);
+  const items = start === null ? [] : records.slice(safeOffset, safeOffset + safeLimit);
 
   return {
     items,
@@ -188,7 +201,7 @@ export function paginate(records, { limit, offset, after } = {}, { defaultLimit 
       totalCount,
       limit: safeLimit,
       offset: safeOffset,
-      hasNextPage: safeOffset + items.length < totalCount,
+      hasNextPage: start !== null && safeOffset + items.length < totalCount,
       hasPreviousPage: safeOffset > 0,
       endCursor: items.length > 0 ? encodeCursor(cursorKind, items.at(-1).id) : null,
     },

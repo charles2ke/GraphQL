@@ -141,6 +141,65 @@ describe('cursor pagination', () => {
     const { pageInfo } = paginate(records, { limit: 1 });
     assert.deepEqual(paginate(records, { limit: 1, after: pageInfo.endCursor }).items, [{ id: 'b' }]);
   });
+
+  it('follows cursors of numeric upstream ids', () => {
+    const records = [{ id: 1 }, { id: 2 }];
+    const { pageInfo } = paginate(records, { limit: 1 });
+    assert.deepEqual(paginate(records, { limit: 1, after: pageInfo.endCursor }).items, [{ id: 2 }]);
+  });
+
+  it('rejects a cursor whose id repeats further apart instead of skipping records', () => {
+    const records = [{ id: 'a' }, { id: 'b' }, { id: 'a' }, { id: 'c' }];
+    const { pageInfo } = paginate(records, { limit: 1 });
+    assert.throws(() => paginate(records, { limit: 1, after: pageInfo.endCursor }), /several separate items/);
+  });
+
+  it('keeps upstream errors and partial data when a cursor cannot be located', async () => {
+    const fail = async () => {
+      throw new Error('down');
+    };
+    const list = async () => [{ id: 'x' }];
+    const finance = createFinanceService({
+      connectors: {
+        openTrading: { listAccounts: list, listTrades: fail, listOrders: list },
+        portfolioWatcher: { listPositions: fail, listPerformanceSnapshots: list },
+        taxBreak: { mapTradesToTaxEvents: async () => [], estimateTax: async () => ({ events: [] }) },
+      },
+      logger: { error() {} },
+    });
+    const after = (kind) => ({ limit: 1, after: encodeCursor(kind, 'gone') });
+
+    const overview = await finance.portfolioOverview(after('position'));
+    const history = await finance.tradeHistory(after('trade'));
+    const estimate = await finance.taxEstimate({ taxYear: 2024, ...after('taxEvent') });
+    assert.equal(overview.accounts.length, 1);
+    assert.deepEqual(history.orders, []);
+    for (const result of [overview, history, estimate]) {
+      assert.ok(result.errors.length > 0);
+      assert.equal(result.pageInfo.hasNextPage, false);
+    }
+  });
+
+  it('keeps the estimate error when the local fallback cannot locate a cursor', async () => {
+    const empty = async () => [];
+    const finance = createFinanceService({
+      connectors: {
+        openTrading: { listAccounts: empty, listTrades: empty, listOrders: empty },
+        portfolioWatcher: { listPositions: empty, listPerformanceSnapshots: empty },
+        taxBreak: {
+          mapTradesToTaxEvents: empty,
+          estimateTax: async () => {
+            throw new Error('down');
+          },
+        },
+      },
+      logger: { error() {} },
+    });
+
+    const result = await finance.taxEstimate({ taxYear: 2024, limit: 1, after: encodeCursor('taxEvent', 'gone') });
+    assert.deepEqual(result.events, []);
+    assert.equal(result.errors.length, 1);
+  });
 });
 
 describe('store selection', () => {

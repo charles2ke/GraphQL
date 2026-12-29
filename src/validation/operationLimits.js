@@ -18,10 +18,19 @@ const PAGE_SIZE_ARGUMENTS = ['limit', 'first'];
 // Fields that call the finance upstreams cost more than reading the store.
 const UPSTREAM_COST = 10;
 const UPSTREAM_FIELDS = new Set(['portfolioOverview', 'tradeHistory', 'taxEstimate']);
+// Lists below a paged object whose length its page size controls, by parent type.
+const PAGED_LISTS = {
+  UserConnection: ['edges'],
+  PostConnection: ['edges'],
+  PortfolioOverview: ['positions'],
+  TradeHistory: ['trades', 'orders', 'taxEvents'],
+  TaxEstimateSummary: ['events'],
+};
 
 /** Variables as execution will see them, including defaults for omitted ones. */
 function withDefaults(operation, variables) {
-  const values = { ...variables };
+  // No prototype: `constructor` and `toString` are valid variable names.
+  const values = Object.assign(Object.create(null), variables);
   for (const { variable, defaultValue } of operation.variableDefinitions ?? []) {
     const name = variable.name.value;
     if (values[name] === undefined && defaultValue) values[name] = valueFromASTUntyped(defaultValue);
@@ -49,8 +58,8 @@ function requestedSize(node, fieldDefinition, variables) {
  * Estimates the work of a validated operation before it runs.
  *
  * Every object costs 1 and lists multiply the cost of their items by the
- * requested page size. The size also applies to lists directly below a paged
- * object, such as `edges` or `trades`. Scalars are free and introspection is
+ * requested page size. The size also applies to the lists it pages directly
+ * below that object, such as `edges` or `trades` (see PAGED_LISTS). Scalars are free and introspection is
  * not counted. Fragments are memoized, so repeated spreads stay linear.
  */
 export function measureOperation({ schema, document, operationName, variables }) {
@@ -82,7 +91,8 @@ export function measureOperation({ schema, document, operationName, variables })
     const size = requestedSize(node, definition, values);
     const children = measureSelections(node.selectionSet, type, isList ? undefined : size);
     const ownCost = 1 + (parentType === schema.getQueryType() && UPSTREAM_FIELDS.has(node.name.value) ? UPSTREAM_COST : 0);
-    const items = isList ? (size ?? inheritedSize ?? ASSUMED_LIST_SIZE) * (1 + children.cost) : children.cost;
+    const pageSize = PAGED_LISTS[parentType.name]?.includes(node.name.value) ? inheritedSize : undefined;
+    const items = isList ? (size ?? pageSize ?? ASSUMED_LIST_SIZE) * (1 + children.cost) : children.cost;
     return { cost: ownCost + items, aliases: aliases + children.aliases };
   }
 

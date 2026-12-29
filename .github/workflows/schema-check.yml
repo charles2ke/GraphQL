@@ -3,7 +3,8 @@ name: Schema check
 on:
   pull_request:
     # Label changes re-run the check, so adding the override label takes effect.
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # `edited` covers retargeting the pull request to another base branch.
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions:
   contents: read

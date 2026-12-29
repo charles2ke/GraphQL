@@ -1,6 +1,7 @@
 import express from 'express';
 
 import { findAccessViolation } from '../auth/policy.js';
+import { InvalidCursorError } from '../pagination/cursor.js';
 import { datasets, loadDataset, datasetNames } from './datasets.js';
 import { buildWorkbook, XLSX_CONTENT_TYPE } from './xlsx.js';
 
@@ -64,7 +65,7 @@ export function createExportRouter({
       res.set('content-length', String(workbook.length));
       res.send(workbook);
     } catch (error) {
-      const statusCode = error?.statusCode ?? 500;
+      const statusCode = error instanceof InvalidCursorError ? 400 : error?.statusCode ?? 500;
       if (statusCode >= 500) {
         logger?.error('export failed', { requestId: req.requestId, dataset: name, error: error?.message ?? String(error) });
       }
