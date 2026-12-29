@@ -43,8 +43,8 @@ const toPost = (row) =>
 
 /**
  * SQLite implementation of the store contract in `store.js`, using Node's
- * built-in driver. Like the in-memory store it is synchronous, so the checks
- * and writes of a resolver cannot interleave with another request.
+ * built-in driver. Synchronous calls cannot interleave within one process, but
+ * another process using the same file can write between a resolver's calls.
  *
  * @param {{ file: string, seed?: boolean }} options `seed` adds the demo
  *   records, only when the database is created.
@@ -60,6 +60,17 @@ export function createSqliteStore({ file, seed = false }) {
     db.prepare('INSERT INTO users (name, email, email_key) VALUES (?, ?, ?) RETURNING *').get(user.name, user.email, emailKey(user.email));
   const insertPost = (post) =>
     db.prepare('INSERT INTO posts (title, content, author_id) VALUES (?, ?, ?) RETURNING *').get(post.title, post.content, toRowId(post.authorId));
+
+  function normalizeMutationError(operation) {
+    try {
+      return operation();
+    } catch (error) {
+      const message = String(error?.message ?? '');
+      if (/UNIQUE constraint|SQLITE_CONSTRAINT_UNIQUE/i.test(message)) error.constraint = 'unique';
+      if (/FOREIGN KEY constraint|SQLITE_CONSTRAINT_FOREIGNKEY/i.test(message)) error.constraint = 'foreign_key';
+      throw error;
+    }
+  }
 
   function migrate() {
     // IMMEDIATE takes the write lock, so concurrent processes migrate in turn.
@@ -129,19 +140,21 @@ export function createSqliteStore({ file, seed = false }) {
     listPostsByAuthor: (authorId) => listPostsByAuthors([authorId]),
     listPostsByAuthors,
 
-    createUser: (user) => toUser(insertUser(user)),
+    createUser: (user) => normalizeMutationError(() => toUser(insertUser(user))),
     updateUser: (id, { name, email } = {}) =>
-      toUser(
-        db
-          .prepare(
-            `UPDATE users SET name = coalesce(?, name), email = coalesce(?, email), email_key = coalesce(?, email_key)
-             WHERE id = ? RETURNING *`
-          )
-          .get(name ?? null, email ?? null, email ? emailKey(email) : null, toRowId(id))
+      normalizeMutationError(() =>
+        toUser(
+          db
+            .prepare(
+              `UPDATE users SET name = coalesce(?, name), email = coalesce(?, email), email_key = coalesce(?, email_key)
+               WHERE id = ? RETURNING *`
+            )
+            .get(name ?? null, email ?? null, email ? emailKey(email) : null, toRowId(id))
+        )
       ),
-    deleteUser: (id) => toUser(db.prepare('DELETE FROM users WHERE id = ? RETURNING *').get(toRowId(id))),
+    deleteUser: (id) => normalizeMutationError(() => toUser(db.prepare('DELETE FROM users WHERE id = ? RETURNING *').get(toRowId(id)))),
 
-    createPost: (post) => toPost(insertPost(post)),
+    createPost: (post) => normalizeMutationError(() => toPost(insertPost(post))),
     updatePost: (id, { title, content } = {}) =>
       toPost(
         db

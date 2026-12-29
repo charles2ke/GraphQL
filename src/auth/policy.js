@@ -14,7 +14,10 @@ export function findAccessViolation(principal, scopes) {
   if (!principal) return { code: 'UNAUTHENTICATED', message: 'Authentication is required.' };
   if (!scopes) return { code: 'FORBIDDEN', message: 'No authorization policy allows this access.' };
 
-  const granted = principal.scopes ?? [];
+  const granted = principal.scopes;
+  if (!Array.isArray(granted) || granted.some((scope) => typeof scope !== 'string' || scope === '')) {
+    return { code: 'FORBIDDEN', message: 'Invalid principal scopes.' };
+  }
   if (granted.includes(WILDCARD_SCOPE)) return null;
   const missing = scopes.filter((scope) => !granted.includes(scope));
   return missing.length > 0 ? { code: 'FORBIDDEN', message: `Missing required scope: ${missing.join(', ')}.` } : null;

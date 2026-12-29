@@ -180,6 +180,10 @@ describe('finance filtering and pagination', () => {
 
     const defaulted = paginate(trades, {}, { defaultLimit: 1, maxLimit: 10 });
     assert.equal(defaulted.items.length, 1);
+
+    const explicitNull = paginate(trades, { limit: 2, offset: null, after: null });
+    assert.deepEqual(explicitNull.items.map((trade) => trade.id), ['t-1', 't-2']);
+    assert.equal(explicitNull.pageInfo.offset, 0);
   });
 });
 

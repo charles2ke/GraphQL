@@ -43,6 +43,10 @@ function conflict(message) {
   return new GraphQLError(message, { extensions: { code: 'CONFLICT' } });
 }
 
+function hasConstraint(error, kind) {
+  return error?.constraint === kind;
+}
+
 /** Returns the parsed values or throws one error listing every issue. */
 function valuesOrThrow({ values, issues }) {
   if (issues.length > 0) throw invalidInput(issues);
@@ -144,7 +148,13 @@ export const resolvers = {
       const { name, email } = valuesOrThrow(parseUserInput(args));
       assertEmailAvailable(store, email);
 
-      const user = store.createUser({ name, email });
+      let user;
+      try {
+        user = store.createUser({ name, email });
+      } catch (error) {
+        if (hasConstraint(error, 'unique')) throw conflict('Email is already in use by another user.');
+        throw error;
+      }
       pubsub.publish(TOPICS.USER_CREATED, { userCreated: user });
       return user;
     },
@@ -154,7 +164,14 @@ export const resolvers = {
       if (!store.getUser(id)) throw notFound('User', id);
       if (values.email !== undefined) assertEmailAvailable(store, values.email, id);
 
-      const user = store.updateUser(id, values);
+      let user;
+      try {
+        user = store.updateUser(id, values);
+      } catch (error) {
+        if (hasConstraint(error, 'unique')) throw conflict('Email is already in use by another user.');
+        throw error;
+      }
+      if (!user) throw notFound('User', id);
       pubsub.publish(TOPICS.USER_UPDATED, { userUpdated: user });
       return user;
     },
@@ -168,7 +185,16 @@ export const resolvers = {
         throw conflict(`User with id "${id}" still has ${postCount} post(s); delete them before deleting the user.`);
       }
 
-      const user = store.deleteUser(id);
+      let user;
+      try {
+        user = store.deleteUser(id);
+      } catch (error) {
+        if (hasConstraint(error, 'foreign_key')) {
+          throw conflict(`User with id "${id}" still has posts; delete them before deleting the user.`);
+        }
+        throw error;
+      }
+      if (!user) throw notFound('User', id);
       pubsub.publish(TOPICS.USER_DELETED, { userDeleted: user });
       return user;
     },
@@ -182,7 +208,18 @@ export const resolvers = {
         });
       }
 
-      const post = store.createPost({ title, content, authorId });
+      let post;
+      try {
+        post = store.createPost({ title, content, authorId });
+      } catch (error) {
+        if (hasConstraint(error, 'foreign_key')) {
+          throw new GraphQLError(`User with id "${authorId}" does not exist.`, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw error;
+      }
+      if (!post) {
+        throw new GraphQLError(`User with id "${authorId}" does not exist.`, { extensions: { code: 'BAD_USER_INPUT' } });
+      }
       pubsub.publish(TOPICS.POST_CREATED, { postCreated: postEvent(store, post) });
       return post;
     },
@@ -192,6 +229,7 @@ export const resolvers = {
       if (!store.getPost(id)) throw notFound('Post', id);
 
       const post = store.updatePost(id, values);
+      if (!post) throw notFound('Post', id);
       pubsub.publish(TOPICS.POST_UPDATED, { postUpdated: postEvent(store, post) });
       return post;
     },

@@ -277,9 +277,10 @@ describe('SQLite store', { skip: !sqlite && 'node:sqlite is not available' }, ()
     const store = sqlite.createSqliteStore({ file: ':memory:' });
     assert.deepEqual(store.listUsers(), []);
     const { id } = store.createUser({ name: 'A', email: 'a@example.com' });
-    assert.throws(() => store.createUser({ name: 'B', email: 'A@example.com' }), /UNIQUE/);
+    assert.throws(() => store.createUser({ name: 'B', email: 'A@example.com' }), { message: /UNIQUE/, constraint: 'unique' });
+    assert.throws(() => store.createPost({ title: 't', content: 'c', authorId: '999' }), { constraint: 'foreign_key' });
     store.createPost({ title: 't', content: 'c', authorId: id });
-    assert.throws(() => store.deleteUser(id), /FOREIGN KEY/);
+    assert.throws(() => store.deleteUser(id), { message: /FOREIGN KEY/, constraint: 'foreign_key' });
     store.close();
   });
 

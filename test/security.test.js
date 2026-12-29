@@ -166,6 +166,17 @@ describe('authentication and authorization', () => {
       assert.ok(lines.some(({ level, message }) => level === 'warn' && /AUTH_API_KEYS is empty/.test(message)));
     });
   });
+
+  it('rejects malformed custom principal scopes on GraphQL and exports', async () => {
+    const authenticate = (req) => ({ id: 'custom', scopes: req.get('x-scopes') });
+    await withApp({ AUTH_MODE: 'required' }, async ({ post, baseUrl }) => {
+      for (const scopes of ['reports:*', 'users:read-extra']) {
+        assert.deepEqual(codes(await post('{ users { id } }', { 'x-scopes': scopes })), ['FORBIDDEN']);
+        const response = await fetch(`${baseUrl}/export`, { headers: { 'x-scopes': scopes } });
+        assert.equal(response.status, 403);
+      }
+    }, { authenticate });
+  });
 });
 
 describe('operation limits', () => {
@@ -314,6 +325,33 @@ describe('persisted operations', () => {
         }
         const extensions = encodeURIComponent(JSON.stringify(byHash(sha256(allowed)).extensions));
         assert.match(await (await fetch(`${baseUrl}/graphql/stream?extensions=${extensions}`)).text(), /Ada Lovelace/);
+      });
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
+
+  it('rejects unknown text before GraphQL parsing and validation on GET and POST', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'operations-'));
+    const file = join(directory, 'manifest.json');
+    writeFileSync(file, JSON.stringify(manifest));
+    try {
+      await withApp({ NODE_ENV: 'production', AUTH_MODE: 'off', PERSISTED_OPERATIONS_FILE: file }, async ({ baseUrl, post }) => {
+        for (const query of ['{ usres { id } }', '{ users {']) {
+          const postResponse = await post(query);
+          const getResponse = await fetch(`${baseUrl}/graphql?query=${encodeURIComponent(query)}`, { headers: { 'Apollo-Require-Preflight': 'true' } });
+          assert.equal(postResponse.status, 400);
+          assert.deepEqual(codes(postResponse), ['OPERATION_NOT_ALLOWED']);
+          assert.equal(getResponse.status, 400);
+          assert.deepEqual((await getResponse.json()).errors.map((error) => error.extensions.code), ['OPERATION_NOT_ALLOWED']);
+        }
+        const getResponse = await fetch(`${baseUrl}/graphql?query=${encodeURIComponent(allowed)}`, { headers: { 'Apollo-Require-Preflight': 'true' } });
+        assert.equal(getResponse.status, 200);
+        assert.match(await getResponse.text(), /Ada Lovelace/);
+        const extensions = encodeURIComponent(JSON.stringify({ persistedQuery: { version: 1, sha256Hash: sha256(allowed) } }));
+        const hashResponse = await fetch(`${baseUrl}/graphql?extensions=${extensions}`, { headers: { 'Apollo-Require-Preflight': 'true' } });
+        assert.equal(hashResponse.status, 200);
+        assert.match(await hashResponse.text(), /Ada Lovelace/);
       });
     } finally {
       rmSync(directory, { recursive: true });

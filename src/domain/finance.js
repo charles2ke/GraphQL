@@ -189,7 +189,9 @@ function offsetAfter(records, after, cursorKind, incomplete) {
  */
 export function paginate(records, { limit, offset, after } = {}, { defaultLimit = 25, maxLimit = 100, cursorKind = 'item', incomplete = false } = {}) {
   const totalCount = records.length;
-  const start = after === undefined || after === null ? offset : offsetAfter(records, after, cursorKind, incomplete);
+  const start = after === undefined || after === null
+    ? (offset ?? 0)
+    : offsetAfter(records, after, cursorKind, incomplete);
   const safeOffset = Number.isFinite(Number(start)) ? Math.max(0, Math.trunc(Number(start))) : 0;
   const requested = limit === undefined || limit === null ? defaultLimit : Number(limit);
   const safeLimit = Math.min(Math.max(0, Number.isFinite(requested) ? Math.trunc(requested) : defaultLimit), maxLimit);

@@ -203,6 +203,14 @@ export async function createApp({
   app.use(
     '/graphql',
     express.json(),
+    (req, res, next) => {
+      const query = req.method === 'GET' ? req.query.query : req.body?.query;
+      if (persistedOperations && typeof query === 'string') {
+        const error = persistedOperations.check(query);
+        if (error) return res.status(400).json({ errors: [{ message: error.message, extensions: error.extensions }] });
+      }
+      next();
+    },
     expressMiddleware(apolloServer, { context: async ({ req }) => createContext(req) })
   );
 

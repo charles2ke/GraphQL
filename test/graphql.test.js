@@ -127,6 +127,73 @@ describe('GraphQL API', () => {
     assert.equal(store.listPosts().length, 2);
   });
 
+  it('handles stale prechecks and rows that disappear before mutations', async () => {
+    const base = createStore();
+    const uniqueError = () => Object.assign(new Error('UNIQUE constraint failed: users.email_key'), { constraint: 'unique' });
+    const foreignKeyError = () => Object.assign(new Error('FOREIGN KEY constraint failed'), { constraint: 'foreign_key' });
+
+    store = {
+      ...base,
+      findUserByEmail: () => null,
+      createUser: () => { throw uniqueError(); },
+    };
+    const duplicate = await execute('mutation { createUser(name: "Race", email: "ADA@example.com") { id } }');
+    assert.equal(duplicate.errors[0].extensions.code, 'CONFLICT');
+
+    store = {
+      ...base,
+      findUserByEmail: () => null,
+      updateUser: () => { throw uniqueError(); },
+    };
+    const racedEmail = await execute('mutation { updateUser(id: "1", email: "race@example.com") { id } }');
+    assert.equal(racedEmail.errors[0].extensions.code, 'CONFLICT');
+
+    store = {
+      ...base,
+      findUserByEmail: () => null,
+      updateUser: () => null,
+    };
+    const disappearedUser = await execute('mutation { updateUser(id: "1", email: "race@example.com") { id } }');
+    assert.equal(disappearedUser.errors[0].extensions.code, 'NOT_FOUND');
+
+    store = {
+      ...base,
+      getUser: () => base.getUser('1'),
+      createPost: () => { throw foreignKeyError(); },
+    };
+    const disappearedAuthor = await execute('mutation { createPost(title: "Race", content: "x", authorId: "1") { id } }');
+    assert.equal(disappearedAuthor.errors[0].extensions.code, 'BAD_USER_INPUT');
+
+    store = {
+      ...base,
+      getPost: () => base.getPost('1'),
+      updatePost: () => null,
+      deletePost: () => null,
+    };
+    const disappearedPost = await execute('mutation { updatePost(id: "1", title: "Race") { id } }');
+    assert.equal(disappearedPost.errors[0].extensions.code, 'NOT_FOUND');
+    const deletedPost = await execute('mutation { deletePost(id: "1") { id } }');
+    assert.equal(deletedPost.errors[0].extensions.code, 'NOT_FOUND');
+
+    store = {
+      ...base,
+      getUser: () => base.getUser('1'),
+      listPostsByAuthor: () => [],
+      deleteUser: () => { throw foreignKeyError(); },
+    };
+    const concurrentPost = await execute('mutation { deleteUser(id: "1") { id } }');
+    assert.equal(concurrentPost.errors[0].extensions.code, 'CONFLICT');
+
+    store = {
+      ...base,
+      getUser: () => base.getUser('1'),
+      listPostsByAuthor: () => [],
+      deleteUser: () => null,
+    };
+    const disappearedDeletedUser = await execute('mutation { deleteUser(id: "1") { id } }');
+    assert.equal(disappearedDeletedUser.errors[0].extensions.code, 'NOT_FOUND');
+  });
+
   it('updates only the provided user and post fields', async () => {
     const renamed = await execute('mutation { updateUser(id: "1", name: " Ada King ") { name email } }');
     assert.deepEqual(renamed.data.updateUser, { name: 'Ada King', email: 'ada@example.com' });
