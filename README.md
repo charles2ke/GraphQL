@@ -6,7 +6,7 @@ Make any microservice have a GraphQL implementation.
 
 [![CI](https://github.com/charles2ke/GraphQL/actions/workflows/ci.yml/badge.svg)](https://github.com/charles2ke/GraphQL/actions/workflows/ci.yml)
 [![Deploy website to GitHub Pages](https://github.com/charles2ke/GraphQL/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/charles2ke/GraphQL/actions/workflows/deploy-pages.yml)
-[![Node.js 20+](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/node-supported%20versions-brightgreen)](https://nodejs.org/)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 **Live website: <https://charles2ke.github.io/GraphQL/>**
@@ -22,7 +22,7 @@ dependency.
 ```bash
 git clone https://github.com/charles2ke/GraphQL.git
 cd GraphQL
-npm install
+npm ci
 npm start          # http://localhost:4000/graphql
 npm test           # node:test suite
 ```
@@ -38,6 +38,7 @@ Apollo Sandbox, or jump to [Example queries](#example-queries).
 - [Learning website](#learning-website)
 - [Tests](#tests)
 - [Continuous integration](#continuous-integration)
+- [Production readiness](#production-readiness)
 - [API](#api)
 - [Streaming](#streaming)
 - [CORS](#cors)
@@ -49,8 +50,8 @@ Apollo Sandbox, or jump to [Example queries](#example-queries).
 
 ## Stack
 
-- [Node.js](https://nodejs.org/) 20+ (ES modules)
-- [Apollo Server 5](https://www.apollographql.com/docs/apollo-server/) on [Express 5](https://expressjs.com/) via `@as-integrations/express5`
+- [Node.js](https://nodejs.org/) 22.18+, 24, or 26+ (ES modules; see `engines` in `package.json` for the precise ranges)
+- [Apollo Server 6](https://www.apollographql.com/docs/apollo-server/) on [Express 5](https://expressjs.com/) via `@as-integrations/express5`
 - [graphql-js](https://github.com/graphql/graphql-js)
 - Tests with the built-in `node:test` runner
 
@@ -101,7 +102,7 @@ website/
 ```bash
 git clone https://github.com/charles2ke/GraphQL.git
 cd GraphQL
-npm install
+npm ci
 npm start          # or: npm run dev  (restarts on file changes)
 ```
 
@@ -144,7 +145,7 @@ website is the last deployment, and it logs a warning that names the setting.
 ```bash
 npm ci             # at the repository root: the playground bundles src/
 cd website
-npm install
+npm ci
 npm run dev
 ```
 
@@ -205,13 +206,34 @@ from the API.
 The [`CI`](.github/workflows/ci.yml) workflow runs on every push to `main`, on
 every pull request, and on demand from the Actions tab. It has two jobs:
 
-- **Backend tests** — `npm ci` then `npm test` (node:test) at the repository root.
+- **Backend tests** — `npm ci`, the node:test suite with coverage, and a high-severity dependency audit at the repository root.
 - **Website lint and build** — `npm ci` at the repository root (the playground
   bundles `src/`), then `npm ci`, `npm run lint` (Oxlint), `npm test`
-  and `GITHUB_PAGES=true npm run build` inside `website/`, matching what the
+  a high-severity dependency audit, and `GITHUB_PAGES=true npm run build` inside `website/`, matching what the
   Pages deployment builds.
 
 Runs are grouped per branch and superseded runs are cancelled automatically.
+
+## Production readiness
+
+This repository is a demo, **not an enterprise-ready deployment**. In
+particular, the API, exports, streams, probes and metrics have no inbound
+authentication or authorization; CORS is not an access-control mechanism.
+Do not expose them or real finance data to untrusted clients. A production
+deployment needs authenticated, authorized access, TLS, rate and query-cost
+limits, persistent storage, and an independent security review.
+
+| Checklist | Status |
+| --- | --- |
+| Dependencies and vulnerabilities | Direct dependencies are pinned and lockfiles committed; CI audits both npm projects for high/critical advisories. Dependabot is configured for npm and Actions. Audit results change over time. |
+| CI and tests | PR CI runs backend tests with coverage and website lint, tests and build. Backend lint and a coverage threshold are not configured. |
+| Secrets and scanning | Connector credentials come from environment variables; never commit them. Historical secrets and repository security settings require owner verification. GitHub CodeQL has run on this repository; access to alert settings/results may be restricted. |
+| Authentication, authorization and validation | Input validation and depth limits exist; inbound authentication, authorization, rate limiting and query-cost limits remain open. |
+| Observability | Structured logs, request IDs, metrics, and health/readiness endpoints exist. External error tracking and alerting remain deployment responsibilities. Protect operational endpoints. |
+| Configuration and environments | Variables are documented below. Dev/stage/prod isolation and secret-store provisioning remain deployment responsibilities. Set `NODE_ENV=production` in production and use separate credentials per environment. |
+| Documentation | Setup, architecture and Pages deployment are documented here; see [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [LICENSE](LICENSE). A backend deployment procedure remains open. |
+| Releases | Lockfiles and `npm ci` provide repeatable dependency installation. A formal release/versioning process and changelog remain open. |
+| Reliability | Upstream timeouts/retries and graceful shutdown exist; production load testing and capacity targets remain open. |
 
 ## API
 

@@ -34,7 +34,10 @@ jobs:
         run: npm ci
 
       - name: Run tests
-        run: npm test
+        run: node --experimental-test-coverage --test "test/**/*.test.js"
+
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
 
   website:
     name: Website lint and build
@@ -68,6 +71,10 @@ jobs:
       - name: Test
         working-directory: website
         run: npm test
+
+      - name: Audit dependencies
+        working-directory: website
+        run: npm audit --audit-level=high
 
       - name: Build
         working-directory: website
